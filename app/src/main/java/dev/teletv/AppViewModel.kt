@@ -28,19 +28,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             td.auth.collect { if (it is AuthStep.Ready) refreshChats() }
         }
-        if (secrets.apiId != 0 && secrets.apiHash.isNotBlank()) td.start() else td.needKeys()
-    }
 
-    fun saveKeys(idText: String, hash: String) {
-        val id = idText.trim().toIntOrNull()
-        val h = hash.trim()
-        if (id == null || h.length != 32) {
-            message.value = "Проверьте API ID (число) и API Hash (32 символа)"
-            return
+        val apiId = BuildConfig.TELEGRAM_API_ID
+        val apiHash = BuildConfig.TELEGRAM_API_HASH
+        if (apiId > 0 && apiHash.isNotBlank()) {
+            secrets.apiId = apiId
+            secrets.apiHash = apiHash
+            td.start()
+        } else {
+            td.needKeys()
         }
-        secrets.apiId = id
-        secrets.apiHash = h
-        td.start()
     }
 
     private fun refreshChats() {
