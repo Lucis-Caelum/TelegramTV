@@ -67,15 +67,13 @@ fun App(vm: AppViewModel) {
     Box(frame) {
         when (val a = auth) {
             AuthStep.Loading -> CenterText("Загрузка…")
-            AuthStep.NeedApiKeys -> KeysScreen(vm)
+            AuthStep.NeedApiKeys -> CenterText("В этой сборке не настроено подключение к Telegram.")
             AuthStep.Phone -> InputScreen(
                 title = "Вход в Telegram",
                 label = "Номер телефона, например +79991234567",
                 type = KeyboardType.Phone,
                 secret = false,
-                onSubmit = { vm.td.submitPhone(it) },
-                extraLabel = "Сменить API-ключи",
-                onExtra = { vm.td.resetKeys() }
+                onSubmit = { vm.td.submitPhone(it) }
             )
             AuthStep.Code -> InputScreen(
                 title = "Код подтверждения",
@@ -119,7 +117,6 @@ private fun CenterText(text: String) {
     }
 }
 
-/** Строка/кнопка с подсветкой фокуса для управления пультом. */
 @Composable
 fun FocusRow(
     onClick: () -> Unit,
@@ -140,52 +137,12 @@ fun FocusRow(
 }
 
 @Composable
-private fun KeysScreen(vm: AppViewModel) {
-    var id by remember { mutableStateOf("") }
-    var hash by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
-        Text("API-ключи Telegram", style = MaterialTheme.typography.headlineMedium)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Получите их на my.telegram.org/apps в разделе API development tools. " +
-                "Ключи хранятся на устройстве в зашифрованном виде.",
-            modifier = Modifier.width(640.dp)
-        )
-        Spacer(Modifier.height(24.dp))
-        OutlinedTextField(
-            value = id,
-            onValueChange = { id = it },
-            label = { Text("API ID") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-            modifier = Modifier.width(480.dp)
-        )
-        Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            value = hash,
-            onValueChange = { hash = it },
-            label = { Text("API Hash") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { vm.saveKeys(id, hash) }),
-            modifier = Modifier.width(480.dp)
-        )
-        Spacer(Modifier.height(16.dp))
-        FocusRow(onClick = { vm.saveKeys(id, hash) }, modifier = Modifier.width(480.dp)) {
-            Text("Сохранить")
-        }
-    }
-}
-
-@Composable
 private fun InputScreen(
     title: String,
     label: String,
     type: KeyboardType,
     secret: Boolean,
-    onSubmit: (String) -> Unit,
-    extraLabel: String? = null,
-    onExtra: (() -> Unit)? = null
+    onSubmit: (String) -> Unit
 ) {
     var text by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
@@ -206,10 +163,6 @@ private fun InputScreen(
         )
         Spacer(Modifier.height(16.dp))
         FocusRow(onClick = { onSubmit(text) }, modifier = Modifier.width(560.dp)) { Text("Далее") }
-        if (extraLabel != null && onExtra != null) {
-            Spacer(Modifier.height(8.dp))
-            FocusRow(onClick = onExtra, modifier = Modifier.width(560.dp)) { Text(extraLabel) }
-        }
     }
 }
 
