@@ -3,6 +3,13 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val telegramApiId = providers.gradleProperty("TELEGRAM_API_ID")
+    .orElse(providers.environmentVariable("TELEGRAM_API_ID"))
+    .getOrElse("0")
+val telegramApiHash = providers.gradleProperty("TELEGRAM_API_HASH")
+    .orElse(providers.environmentVariable("TELEGRAM_API_HASH"))
+    .getOrElse("")
+
 android {
     namespace = "dev.teletv"
     compileSdk = 34
@@ -13,8 +20,10 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "0.1.0"
-        // Приставки и ТВ почти всегда ARM. Так APK получается заметно легче.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+
+        buildConfigField("int", "TELEGRAM_API_ID", telegramApiId)
+        buildConfigField("String", "TELEGRAM_API_HASH", "\"$telegramApiHash\"")
     }
 
     buildTypes {
@@ -25,7 +34,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
@@ -43,6 +55,5 @@ dependencies {
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
-    // Готовая сборка TDLib для Android (сообщество, JitPack). Версия 1.8.56.
     implementation("com.github.tdlibx:td:1.8.56")
 }
