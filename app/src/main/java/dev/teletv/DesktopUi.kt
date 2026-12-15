@@ -122,8 +122,18 @@ fun DesktopApp(vm: AppViewModel, palette: TvPalette) {
                 Screen.Chats -> DesktopShell(vm, null, palette)
                 is Screen.Posts -> DesktopShell(vm, current.chat, palette)
                 is Screen.PostDetails -> DesktopPostDetails(vm, current.post, current.chat, palette)
-                is Screen.Play -> PlayerScreen(vm.td, current.post) { vm.back() }
+                is Screen.Gallery -> MediaGalleryScreen(
+                    vm, current.items, current.caption, current.chat, palette, current.startIndex
+                ) { vm.back() }
+                is Screen.Document -> DocumentViewerScreen(vm, current.post, current.chat, palette) { vm.back() }
+                is Screen.Play -> PlayerScreen(
+                    vm.td, current.post,
+                    autoPlay = vm.autoPlayVideos.value,
+                    lowMemory = vm.lowMemoryPlayback.value
+                ) { vm.back() }
                 is Screen.Comments -> DesktopCommentsScreen(vm, current.post, current.chat, palette)
+                Screen.Profile -> ProfileScreen(vm, palette) { vm.back() }
+                Screen.Downloads -> DownloadsScreen(vm, palette) { vm.back() }
                 Screen.Settings -> DesktopSettings(vm, palette)
             }
             is AuthStep.Unsupported -> DesktopNotice(
@@ -256,16 +266,24 @@ private fun DesktopFolderRail(vm: AppViewModel, palette: TvPalette) {
             .padding(horizontal = 10.dp, vertical = 15.dp).focusGroup(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        RailAvatar(account.avatarFileId, account.name, paths, palette)
-        Text(
-            account.name,
-            color = palette.text,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 8.dp, bottom = 16.dp)
-        )
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                .background(palette.card.copy(alpha = 0.5f))
+                .focusable().clickable { vm.openProfile() }
+                .padding(vertical = 9.dp, horizontal = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            RailAvatar(account.avatarFileId, account.name, paths, palette)
+            Column(Modifier.weight(1f).padding(start = 7.dp)) {
+                Text(account.name, color = palette.text, fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    account.username.takeIf { it.isNotBlank() }?.let { "@$it" } ?: "Профиль",
+                    color = palette.muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Spacer(Modifier.height(9.dp))
         FocusPanel("Все чаты", palette, Modifier.fillMaxWidth(), selected == null) {
             vm.selectFolder(null)
         }
@@ -284,8 +302,16 @@ private fun DesktopFolderRail(vm: AppViewModel, palette: TvPalette) {
                 ) { vm.selectFolder(folder) }
             }
         }
+        FocusPanel("Загрузки", palette, Modifier.fillMaxWidth()) {
+            vm.openDownloads()
+        }
+        Spacer(Modifier.height(5.dp))
         FocusPanel("Настройки", palette, Modifier.fillMaxWidth()) {
             vm.screen.value = Screen.Settings
+        }
+        Spacer(Modifier.height(5.dp))
+        FocusPanel("Выйти", palette, Modifier.fillMaxWidth()) {
+            vm.logout()
         }
     }
 }
@@ -389,10 +415,16 @@ private fun DesktopChatRow(
         Modifier.fillMaxWidth().graphicsLayer { scaleX = scale; scaleY = scale }
             .onFocusChanged { focused = it.isFocused }
             .clip(RoundedCornerShape(10.dp))
-            .background(if (highlighted) palette.cardFocused else Color.Transparent)
+            .background(
+                when {
+                    focused -> palette.cardFocused
+                    selected -> palette.accent.copy(alpha = 0.16f)
+                    else -> Color.Transparent
+                }
+            )
             .border(
-                if (focused) 2.dp else 1.dp,
-                if (focused) palette.accent else Color.Transparent,
+                if (focused) 2.dp else if (selected) 1.dp else 1.dp,
+                if (focused) palette.accent else if (selected) palette.accent.copy(alpha = 0.55f) else Color.Transparent,
                 RoundedCornerShape(10.dp)
             )
             .focusable().clickable(onClick = onClick)
@@ -474,7 +506,15 @@ private fun DesktopConversation(vm: AppViewModel, chat: ChatItem, palette: TvPal
     val busy by vm.busy.collectAsState()
     val loadingMore by vm.loadingMorePosts.collectAsState()
     val paths by vm.td.filePaths.collectAsState()
+    val latestScrollRequest by vm.latestScrollRequest.collectAsState()
     val listState = rememberLazyListState()
+
+    LaunchedEffect(latestScrollRequest, chat.id) {
+        if (latestScrollRequest != null && chat.isPrivate) {
+            listState.animateScrollToItem(0)
+            vm.latestScrollRequest.value = null
+        }
+    }
 
     LaunchedEffect(listState, posts.size, search, chat.id) {
         if (search.isNotBlank()) return@LaunchedEffect
@@ -520,10 +560,10 @@ private fun DesktopConversation(vm: AppViewModel, chat: ChatItem, palette: TvPal
             )
         }
         when {
-            busy && posts.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            busy && posts.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text("Загружаем сообщения…", color = palette.muted, fontSize = 22.sp)
             }
-            posts.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            posts.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
                     if (search.isBlank()) "В этом чате пока нет сообщений" else "Ничего не найдено",
                     color = palette.muted,
@@ -533,7 +573,7 @@ private fun DesktopConversation(vm: AppViewModel, chat: ChatItem, palette: TvPal
             else -> LazyColumn(
                 state = listState,
                 reverseLayout = true,
-                modifier = Modifier.fillMaxSize().padding(horizontal = 42.dp).focusGroup(),
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 42.dp).focusGroup(),
                 contentPadding = PaddingValues(top = 22.dp, bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
@@ -543,6 +583,8 @@ private fun DesktopConversation(vm: AppViewModel, chat: ChatItem, palette: TvPal
                         palette = palette,
                         paths = paths,
                         td = vm.td,
+                        chatTitle = chat.title,
+                        highlightOutgoing = chat.isPrivate,
                         onOpenPost = { selectedPost -> vm.openPost(selectedPost, chat) },
                         onOpenComments = { vm.openComments(entry.post, chat) },
                         onPlay = { media ->
@@ -568,6 +610,46 @@ private fun DesktopConversation(vm: AppViewModel, chat: ChatItem, palette: TvPal
                 }
             }
         }
+        if (chat.canSendMessages && search.isBlank()) {
+            DesktopMessageComposer(vm, chat, palette)
+        }
+    }
+}
+
+@Composable
+private fun DesktopMessageComposer(vm: AppViewModel, chat: ChatItem, palette: TvPalette) {
+    var draft by remember(chat.id) { mutableStateOf("") }
+    val sending by vm.sendingMessage.collectAsState()
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 38.dp, vertical = 10.dp)
+            .clip(RoundedCornerShape(12.dp)).background(palette.panel)
+            .border(1.dp, palette.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 15.dp, vertical = 8.dp).focusGroup(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BasicTextField(
+            value = draft,
+            onValueChange = { draft = it },
+            singleLine = true,
+            textStyle = TextStyle(color = palette.text, fontSize = 18.sp),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(palette.accent),
+            modifier = Modifier.weight(1f).heightIn(min = 40.dp, max = 64.dp)
+                .padding(end = 14.dp),
+            decorationBox = { inner ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (draft.isBlank()) Text("Сообщение…", color = palette.muted, fontSize = 17.sp)
+                    inner()
+                }
+            }
+        )
+        FocusPanel(
+            if (sending) "Отправка…" else "Отправить",
+            palette,
+            Modifier.width(150.dp),
+            onClick = {
+                if (draft.isNotBlank() && !sending) vm.sendText(chat, draft) { draft = "" }
+            }
+        )
     }
 }
 
@@ -578,32 +660,29 @@ private fun TelegramMessage(
     palette: TvPalette,
     paths: Map<Int, String>,
     td: Td,
+    chatTitle: String,
+    highlightOutgoing: Boolean,
     onOpenPost: (PostItem) -> Unit,
     onOpenComments: () -> Unit,
     onPlay: (PostItem) -> Unit
 ) {
     val post = entry.post
-    var focused by remember(entry.key) { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.012f else 1f, label = "message-focus")
+    val outgoingHighlight = entry.isOutgoing && highlightOutgoing
     Column(
         Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 5.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .onFocusChanged { focused = it.hasFocus }
             .clip(RoundedCornerShape(9.dp))
-            .background(if (focused) palette.cardFocused.copy(alpha = 0.62f) else Color.Transparent)
+            .background(if (outgoingHighlight) palette.accent.copy(alpha = 0.075f) else Color.Transparent)
             .border(
-                if (focused) 2.dp else 1.dp,
-                if (focused) palette.accent else Color.Transparent,
+                if (outgoingHighlight) 1.dp else 1.dp,
+                if (outgoingHighlight) palette.accent.copy(alpha = 0.4f) else Color.Transparent,
                 RoundedCornerShape(9.dp)
             )
-            .focusable()
-            .clickable { onOpenPost(post) }
             .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                entry.authorSignature.ifBlank { "Публикация" },
+                entry.authorSignature.ifBlank { chatTitle },
                 color = palette.accent,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold
@@ -660,6 +739,10 @@ private fun TelegramMessage(
             post.kind == PostKind.FILE -> {
                 FocusPanel("Открыть файл", palette, Modifier.width(260.dp)) { onOpenPost(post) }
             }
+        }
+
+        if (post.kind == PostKind.TEXT && post.text.isNotBlank()) {
+            FocusPanel("Открыть сообщение", palette, Modifier.width(225.dp)) { onOpenPost(post) }
         }
 
         Row(
@@ -939,14 +1022,17 @@ private fun DesktopPostDetails(
 @Composable
 private fun DesktopSettings(vm: AppViewModel, palette: TvPalette) {
     val current by vm.theme.collectAsState()
+    val autoPlay by vm.autoPlayVideos.collectAsState()
+    val lowMemory by vm.lowMemoryPlayback.collectAsState()
     Column(
-        Modifier.fillMaxSize().padding(70.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(horizontal = 55.dp, vertical = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         FocusPanel("‹  Назад", palette, Modifier.width(180.dp)) { vm.back() }
-        Text("Настройки", color = palette.text, fontSize = 36.sp, fontWeight = FontWeight.Bold)
-        Text("Оформление", color = palette.muted, fontSize = 20.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text("Настройки", color = palette.text, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+        Text("Оформление", color = palette.muted, fontSize = 18.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             listOf(ThemeChoice.DARK, ThemeChoice.LIGHT, ThemeChoice.AMOLED).forEach { choice ->
                 FocusPanel(
                     when (choice) {
@@ -955,10 +1041,96 @@ private fun DesktopSettings(vm: AppViewModel, palette: TvPalette) {
                         ThemeChoice.AMOLED -> "AMOLED"
                     },
                     palette,
-                    Modifier.width(190.dp),
+                    Modifier.width(160.dp),
                     selected = current == choice
                 ) { vm.setTheme(choice) }
             }
+        }
+        Text("Воспроизведение", color = palette.muted, fontSize = 18.sp)
+        SettingToggle("Автозапуск видео", "Открывать видео сразу с воспроизведением", autoPlay, palette) {
+            vm.setAutoPlayVideos(it)
+        }
+        SettingToggle("Экономный буфер", "Меньше памяти для буферизации видео", lowMemory, palette) {
+            vm.setLowMemoryPlayback(it)
+        }
+        Text("Аккаунт и хранилище", color = palette.muted, fontSize = 18.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FocusPanel("Профиль", palette, Modifier.width(155.dp), onClick = { vm.openProfile() })
+            FocusPanel("Загрузки", palette, Modifier.width(155.dp), onClick = { vm.openDownloads() })
+            FocusPanel("Выйти из аккаунта", palette, Modifier.width(220.dp), onClick = { vm.logout() })
+        }
+        Text("TelegramTV 0.3.0 · Android TV", color = palette.muted, fontSize = 13.sp)
+    }
+}
+
+@Composable
+private fun SettingToggle(
+    title: String,
+    description: String,
+    checked: Boolean,
+    palette: TvPalette,
+    onChange: (Boolean) -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (focused) palette.cardFocused else palette.card)
+            .border(if (focused) 2.dp else 1.dp, if (focused) palette.accent else palette.border.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+            .focusable().clickable { onChange(!checked) }
+            .padding(horizontal = 17.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = palette.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Text(description, color = palette.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 3.dp))
+        }
+        Text(if (checked) "ВКЛ" else "ВЫКЛ", color = if (checked) palette.accent else palette.muted,
+            fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun VoiceSearchButton(palette: TvPalette, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        Modifier.size(42.dp).onFocusChanged { focused = it.isFocused }
+            .clip(CircleShape)
+            .background(if (focused) palette.cardFocused else palette.card)
+            .border(if (focused) 2.dp else 1.dp, if (focused) palette.accent else palette.border.copy(alpha = 0.55f), CircleShape)
+            .focusable().clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        androidx.compose.foundation.Canvas(Modifier.size(21.dp)) {
+            val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = size.width * 0.09f)
+            val color = palette.text
+            drawRoundRect(
+                color = color,
+                topLeft = androidx.compose.ui.geometry.Offset(size.width * 0.36f, size.height * 0.06f),
+                size = androidx.compose.ui.geometry.Size(size.width * 0.28f, size.height * 0.53f),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.width * 0.14f)
+            )
+            drawArc(
+                color = color,
+                startAngle = 0f,
+                sweepAngle = 180f,
+                useCenter = false,
+                topLeft = androidx.compose.ui.geometry.Offset(size.width * 0.20f, size.height * 0.25f),
+                size = androidx.compose.ui.geometry.Size(size.width * 0.60f, size.height * 0.58f),
+                style = stroke
+            )
+            drawLine(
+                color,
+                androidx.compose.ui.geometry.Offset(size.width * 0.50f, size.height * 0.82f),
+                androidx.compose.ui.geometry.Offset(size.width * 0.50f, size.height * 0.98f),
+                stroke.width
+            )
+            drawLine(
+                color,
+                androidx.compose.ui.geometry.Offset(size.width * 0.34f, size.height * 0.98f),
+                androidx.compose.ui.geometry.Offset(size.width * 0.66f, size.height * 0.98f),
+                stroke.width
+            )
         }
     }
 }
@@ -997,7 +1169,7 @@ private fun DesktopSearchField(
                 }
             }
         )
-        FocusPanel("🎙", palette, Modifier.size(39.dp)) {
+        VoiceSearchButton(palette) {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
@@ -1009,7 +1181,7 @@ private fun DesktopSearchField(
 }
 
 @Composable
-private fun FocusPanel(
+fun FocusPanel(
     label: String,
     palette: TvPalette,
     modifier: Modifier = Modifier,
@@ -1023,10 +1195,16 @@ private fun FocusPanel(
         modifier.graphicsLayer { scaleX = scale; scaleY = scale }
             .onFocusChanged { focused = it.isFocused }
             .clip(RoundedCornerShape(9.dp))
-            .background(if (highlighted) palette.cardFocused else palette.card)
+            .background(
+                when {
+                    focused -> palette.cardFocused
+                    selected -> palette.accent.copy(alpha = 0.16f)
+                    else -> palette.card
+                }
+            )
             .border(
                 if (focused) 2.dp else 1.dp,
-                if (focused) palette.accent else if (selected) palette.accent.copy(alpha = 0.5f) else palette.border.copy(alpha = 0.35f),
+                if (focused) palette.accent else if (selected) palette.accent.copy(alpha = 0.68f) else palette.border.copy(alpha = 0.35f),
                 RoundedCornerShape(9.dp)
             )
             .focusable().clickable(onClick = onClick)

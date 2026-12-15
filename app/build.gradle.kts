@@ -24,8 +24,8 @@ android {
         applicationId = "dev.teletv"
         minSdk = 24
         targetSdk = 34
-        versionCode = 3
-        versionName = "0.2.0"
+        versionCode = 4
+        versionName = "0.3.0"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
 
         buildConfigField("int", "TELEGRAM_API_ID", telegramApiId)

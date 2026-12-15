@@ -15,7 +15,11 @@ sealed interface Screen {
     data class Posts(val chat: ChatItem) : Screen
     data class PostDetails(val post: PostItem, val chat: ChatItem) : Screen
     data class Play(val post: PostItem, val chat: ChatItem) : Screen
+    data class Gallery(val items: List<PostItem>, val caption: String, val chat: ChatItem, val startIndex: Int) : Screen
+    data class Document(val post: PostItem, val chat: ChatItem) : Screen
     data class Comments(val post: PostItem, val chat: ChatItem) : Screen
+    data object Profile : Screen
+    data object Downloads : Screen
     data object Settings : Screen
 }
 
@@ -34,6 +38,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val feedPosts = MutableStateFlow<List<FeedEntry>>(emptyList())
     val threadMessages = MutableStateFlow<List<PostItem>>(emptyList())
     val loadingThread = MutableStateFlow(false)
+    val sendingMessage = MutableStateFlow(false)
+    val latestScrollRequest = MutableStateFlow<Long?>(null)
+    val downloadedFiles = td.downloads
+    private val currentChatJob = MutableStateFlow<Job?>(null)
 
     val folders = td.folders
     val selectedFolder = MutableStateFlow<ChatFolderItem?>(null)
@@ -50,6 +58,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { ThemeChoice.valueOf(preferences.getString("theme", ThemeChoice.DARK.name)!!) }
             .getOrDefault(ThemeChoice.DARK)
     )
+    val autoPlayVideos = MutableStateFlow(preferences.getBoolean("auto_play_videos", true))
+    val lowMemoryPlayback = MutableStateFlow(preferences.getBoolean("low_memory_playback", true))
 
     private fun setFeedPosts(entries: List<FeedEntry>) {
         feedPosts.value = entries
@@ -70,10 +80,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
         viewModelScope.launch {
             td.messageUpdates.collect { message ->
+                chats.value = chats.value.map { chat ->
+                    if (chat.id == message.chatId) {
+                        chat.copy(
+                            subtitle = td.previewText(message),
+                            lastMessageDate = message.date
+                        )
+                    } else chat
+                }.sortedWith(compareByDescending<ChatItem> { it.lastMessageDate }.thenBy { it.title.lowercase() })
+
                 val current = screen.value as? Screen.Posts
                 if (current?.chat?.id == message.chatId) {
                     td.mapFeedMessage(message.chatId, message)?.let { incoming ->
                         setFeedPosts(mergeFeedEntries(feedPosts.value + incoming))
+                    }
+                    // New outgoing private messages and Saved Messages should stay in view.
+                    // Channel publications intentionally do not steal the scroll/focus position.
+                    if (message.isOutgoing && current.chat.isPrivate) {
+                        latestScrollRequest.value = message.id
                     }
                 }
             }
@@ -153,15 +177,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         screen.value = Screen.Posts(chat)
         setFeedPosts(emptyList())
         postSearch.value = ""
+        latestScrollRequest.value = null
         loadedAllPosts = false
-        viewModelScope.launch {
+        currentChatJob.value?.cancel()
+        currentChatJob.value = viewModelScope.launch {
             busy.value = true
             try {
                 td.openChat(chat.id)
                 val firstPage = td.loadFeedPage(chat.id, fromMessageId = 0L, limit = 50)
                 setFeedPosts(firstPage)
-                // TDLib deliberately may return fewer messages than requested. A short page
-                // is not proof that the history has ended; paging stops only on no new IDs.
                 loadedAllPosts = firstPage.isEmpty()
             } catch (error: Exception) {
                 message.value = error.message ?: "Не удалось загрузить историю"
@@ -222,8 +246,60 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openPost(post: PostItem, chat: ChatItem) {
-        screen.value = Screen.PostDetails(post, chat)
+        val entry = feedPosts.value.firstOrNull { entry ->
+            post.messageId in entry.sourceMessageIds ||
+                entry.mediaItems.any { it.messageId == post.messageId }
+        }
+        when (post.kind) {
+            PostKind.VIDEO, PostKind.AUDIO -> play(post, chat)
+            PostKind.FILE -> screen.value = Screen.Document(post, chat)
+            PostKind.PHOTO, PostKind.STICKER -> {
+                val items = entry?.mediaItems?.ifEmpty { listOf(post) } ?: listOf(post)
+                val caption = entry?.post?.text.orEmpty()
+                val start = items.indexOfFirst { it.messageId == post.messageId }.coerceAtLeast(0)
+                screen.value = Screen.Gallery(items, caption, chat, start)
+            }
+            else -> screen.value = Screen.PostDetails(post, chat)
+        }
     }
+
+    fun sendText(chat: ChatItem, value: String, onSent: () -> Unit = {}) {
+        val text = value.trim()
+        if (text.isEmpty() || sendingMessage.value) return
+        viewModelScope.launch {
+            sendingMessage.value = true
+            try {
+                val sent = td.sendText(chat.id, text)
+                val incoming = td.mapFeedMessage(chat.id, sent)
+                if (incoming != null && (screen.value as? Screen.Posts)?.chat?.id == chat.id) {
+                    setFeedPosts(mergeFeedEntries(feedPosts.value + incoming))
+                }
+                chats.value = chats.value.map { item ->
+                    if (item.id == chat.id) item.copy(
+                        subtitle = text.replace('\\n', ' ').take(100),
+                        lastMessageDate = sent.date
+                    ) else item
+                }.sortedWith(compareByDescending<ChatItem> { it.lastMessageDate }.thenBy { it.title.lowercase() })
+                if (chat.isPrivate) latestScrollRequest.value = sent.id
+                onSent()
+            } catch (error: Exception) {
+                message.value = error.message ?: "Не удалось отправить сообщение"
+            } finally {
+                sendingMessage.value = false
+            }
+        }
+    }
+
+    fun downloadForOffline(post: PostItem) {
+        if (post.mediaFileId > 0) td.requestFullDownload(post.mediaFileId, post.fileName.ifBlank { post.title })
+    }
+
+    fun removeDownloadedFile(fileId: Int) = td.deleteDownloadedFile(fileId)
+
+    fun clearDownloads() = td.clearDownloadedFiles()
+
+    fun openProfile() { screen.value = Screen.Profile }
+    fun openDownloads() { screen.value = Screen.Downloads }
 
     fun openComments(post: PostItem, chat: ChatItem) {
         screen.value = Screen.Comments(post, chat)
@@ -249,9 +325,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         preferences.edit().putString("theme", choice.name).apply()
     }
 
+    fun setAutoPlayVideos(enabled: Boolean) {
+        autoPlayVideos.value = enabled
+        preferences.edit().putBoolean("auto_play_videos", enabled).apply()
+    }
+
+    fun setLowMemoryPlayback(enabled: Boolean) {
+        lowMemoryPlayback.value = enabled
+        preferences.edit().putBoolean("low_memory_playback", enabled).apply()
+    }
+
     fun back() {
         screen.value = when (val current = screen.value) {
             is Screen.Play -> Screen.Posts(current.chat)
+            is Screen.Gallery -> Screen.Posts(current.chat)
+            is Screen.Document -> Screen.Posts(current.chat)
             is Screen.PostDetails -> Screen.Posts(current.chat)
             is Screen.Comments -> Screen.Posts(current.chat)
             is Screen.Posts -> {
@@ -259,7 +347,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 setFeedPosts(emptyList())
                 Screen.Chats
             }
-            Screen.Settings -> Screen.Chats
+            Screen.Profile, Screen.Downloads, Screen.Settings -> Screen.Chats
             Screen.Chats -> Screen.Chats
         }
     }

@@ -2,12 +2,13 @@ name: Build TelegramTV APK
 
 on:
   push:
-    branches: [main, "release/0.2.0", "desktop-rebuild/0.2.0"]
+    branches: [main, "release/0.3.0"]
     paths:
       - "app/**"
       - "*.gradle.kts"
       - "gradle.properties"
       - ".github/workflows/build-apk.yml"
+      - "README.md"
   workflow_dispatch:
 
 permissions:
@@ -52,7 +53,7 @@ jobs:
       - name: Upload CI debug artifact
         uses: actions/upload-artifact@v4
         with:
-          name: TelegramTV-0.2.0-debug-CI-only
+          name: TelegramTV-0.3.0-debug-CI-only
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
@@ -91,42 +92,46 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           gradle :app:assembleRelease --no-daemon --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/telegramtv-0.2.0.apk
+          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/telegramtv-0.3.0.apk
 
       - name: Upload signed release artifact
         if: steps.signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: TelegramTV-0.2.0-signed-release
-          path: app/build/outputs/apk/release/telegramtv-0.2.0.apk
+          name: TelegramTV-0.3.0-signed-release
+          path: app/build/outputs/apk/release/telegramtv-0.3.0.apk
           if-no-files-found: error
           retention-days: 30
 
-      - name: Move v0.2.0 tag to the tested desktop build
-        if: github.ref == 'refs/heads/desktop-rebuild/0.2.0' && steps.signing.outputs.enabled == 'true'
+      - name: Move v0.3.0 tag to this tested release commit
+        if: github.ref == 'refs/heads/release/0.3.0' && steps.signing.outputs.enabled == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f v0.2.0 "$GITHUB_SHA"
-          git push --force origin refs/tags/v0.2.0
+          git tag -f v0.3.0 "$GITHUB_SHA"
+          git push --force origin refs/tags/v0.3.0
 
-      - name: Publish TelegramTV v0.2.0
-        if: github.ref == 'refs/heads/desktop-rebuild/0.2.0' && steps.signing.outputs.enabled == 'true'
+      - name: Publish TelegramTV v0.3.0
+        if: github.ref == 'refs/heads/release/0.3.0' && steps.signing.outputs.enabled == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.2.0
+          tag_name: v0.3.0
           target_commitish: ${{ github.sha }}
-          name: TelegramTV v0.2.0
+          name: TelegramTV v0.3.0
           body: |
-            TelegramTV 0.2.0 — desktop-style Android TV client.
+            TelegramTV 0.3.0 — Android TV client with a refreshed Telegram-style interface.
 
-            - Three-pane chat navigation adapted for D-pad.
-            - Telegram message history with correct pagination.
-            - Media albums grouped as a single post with captions.
-            - Streamed video playback through TDLib.
-            - Process-wide TDLib lifecycle to prevent duplicate database locks.
-            - Updated Android TV banner and launcher icons.
-            - Persistent release signing.
-          files: app/build/outputs/apk/release/telegramtv-0.2.0.apk
+            - Chat and message lists sorted by last activity.
+            - Outgoing messages highlighted and followed in private chats and Saved Messages, not in channels.
+            - Message composer shown only where the account can post.
+            - Keyboard appearance no longer resizes the TV layout.
+            - Separate album gallery with original images and per-item navigation.
+            - Video playback, photo and document viewing.
+            - TXT, Markdown, DOCX and PDF readers; other formats can open in an installed viewer.
+            - Focusable D-pad controls for media and comments.
+            - Profile, logout, settings and a downloads manager.
+            - Updated launcher icon, round icon and Android TV banner.
+            - Signed with the persistent release key.
+          files: app/build/outputs/apk/release/telegramtv-0.3.0.apk
           fail_on_unmatched_files: true
           make_latest: true

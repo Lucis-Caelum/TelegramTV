@@ -68,7 +68,13 @@ private data class AudioTrackChoice(
 )
 
 @Composable
-fun PlayerScreen(td: Td, post: PostItem, onBack: () -> Unit) {
+fun PlayerScreen(
+    td: Td,
+    post: PostItem,
+    autoPlay: Boolean = true,
+    lowMemory: Boolean = true,
+    onBack: () -> Unit
+) {
     val context = LocalContext.current
     var error by remember { mutableStateOf<String?>(null) }
     var controlsVisible by remember { mutableStateOf(true) }
@@ -79,7 +85,6 @@ fun PlayerScreen(td: Td, post: PostItem, onBack: () -> Unit) {
     var buffering by remember { mutableStateOf(true) }
     var speed by remember { mutableStateOf(1f) }
     var selectedFileId by remember(post.mediaFileId) { mutableIntStateOf(post.mediaFileId) }
-    val usedFileIds = remember(post.mediaFileId) { mutableSetOf(post.mediaFileId) }
     val initialFocus = remember { FocusRequester() }
     val settingsEntryFocus = remember { FocusRequester() }
     val settingsFirstFocus = remember { FocusRequester() }
@@ -87,8 +92,13 @@ fun PlayerScreen(td: Td, post: PostItem, onBack: () -> Unit) {
 
     val player = remember(post.mediaFileId) {
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(8_000, 30_000, 1_000, 2_000)
-            .setTargetBufferBytes(24 * 1024 * 1024)
+            .setBufferDurationsMs(
+                if (lowMemory) 4_000 else 8_000,
+                if (lowMemory) 18_000 else 30_000,
+                if (lowMemory) 700 else 1_000,
+                if (lowMemory) 1_500 else 2_000
+            )
+            .setTargetBufferBytes(if (lowMemory) 12 * 1024 * 1024 else 24 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         ExoPlayer.Builder(context)
@@ -111,14 +121,14 @@ fun PlayerScreen(td: Td, post: PostItem, onBack: () -> Unit) {
                     }
                 })
                 prepare()
-                playWhenReady = true
+                playWhenReady = autoPlay
             }
     }
 
     DisposableEffect(player) {
         onDispose {
+            // Keep downloaded Telegram files available for the Downloads screen.
             player.release()
-            usedFileIds.forEach(td::discard)
         }
     }
 
@@ -155,7 +165,6 @@ fun PlayerScreen(td: Td, post: PostItem, onBack: () -> Unit) {
     fun selectQuality(variant: VideoVariant) {
         if (variant.fileId == selectedFileId) return
         val resumePosition = player.currentPosition.coerceAtLeast(0L)
-        usedFileIds.add(variant.fileId)
         selectedFileId = variant.fileId
         player.setMediaSource(createTdMediaSource(td, variant.fileId))
         player.prepare()

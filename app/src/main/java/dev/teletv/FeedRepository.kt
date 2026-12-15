@@ -14,7 +14,8 @@ data class FeedEntry(
     val sourceMessageIds: Set<Long>,
     val authorSignature: String,
     val viewCount: Int,
-    val commentCount: Int
+    val commentCount: Int,
+    val isOutgoing: Boolean = false
 )
 
 fun Td.mapFeedMessage(chatId: Long, message: TdApi.Message): FeedEntry? {
@@ -26,9 +27,10 @@ fun Td.mapFeedMessage(chatId: Long, message: TdApi.Message): FeedEntry? {
         post = post,
         mediaItems = if (hasMedia) listOf(post) else emptyList(),
         sourceMessageIds = setOf(message.id),
-        authorSignature = message.authorSignature.orEmpty(),
+        authorSignature = message.authorSignature.orEmpty().ifBlank { if (message.isOutgoing) "Вы" else "" },
         viewCount = message.interactionInfo?.viewCount ?: 0,
-        commentCount = message.interactionInfo?.replyInfo?.replyCount ?: 0
+        commentCount = message.interactionInfo?.replyInfo?.replyCount ?: 0,
+        isOutgoing = message.isOutgoing
     )
 }
 
@@ -110,5 +112,5 @@ fun mergeFeedEntries(entries: List<FeedEntry>): List<FeedEntry> {
                 )
             }
         }
-        .sortedByDescending { it.post.messageId }
+        .sortedWith(compareByDescending<FeedEntry> { it.post.date }.thenByDescending { it.post.messageId })
 }

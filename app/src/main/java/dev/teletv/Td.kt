@@ -36,6 +36,19 @@ data class ChatItem(
     val unreadCount: Int = 0,
     val avatarFileId: Int = 0,
     val lastMessageDate: Int = 0,
+    val isPrivate: Boolean = false,
+    val isChannel: Boolean = false,
+    val canSendMessages: Boolean = true,
+)
+
+data class DownloadedFileItem(
+    val fileId: Int,
+    val name: String,
+    val downloadedBytes: Long,
+    val totalBytes: Long,
+    val localPath: String = "",
+    val isComplete: Boolean = false,
+    val isDownloading: Boolean = false,
 )
 
 enum class PostKind { VIDEO, PHOTO, TEXT, AUDIO, STICKER, FILE, OTHER }
@@ -60,6 +73,7 @@ data class PostItem(
     val mediaFileId: Int = 0,
     val previewFileId: Int = 0,
     val variants: List<VideoVariant> = emptyList(),
+    val fileName: String = "",
 )
 
 data class DeletedMessages(val chatId: Long, val ids: Set<Long>)
@@ -93,7 +107,11 @@ class Td(private val context: Context, private val secrets: Secrets) {
 
     private val _filePaths = MutableStateFlow<Map<Int, String>>(emptyMap())
     val filePaths: StateFlow<Map<Int, String>> = _filePaths
+    private val _downloads = MutableStateFlow<Map<Int, DownloadedFileItem>>(emptyMap())
+    val downloads: StateFlow<Map<Int, DownloadedFileItem>> = _downloads
+    private val trackedDownloadNames = ConcurrentHashMap<Int, String>()
     private val requestedPreviewIds = ConcurrentHashMap.newKeySet<Int>()
+    @Volatile private var currentUserId: Long = 0L
 
     private val authRequestLock = Any()
     private var pendingAuthStep: AuthStep? = null
@@ -113,9 +131,8 @@ class Td(private val context: Context, private val secrets: Secrets) {
         when (update) {
             is TdApi.UpdateAuthorizationState -> handleAuth(update.authorizationState)
             is TdApi.UpdateChatFolders -> {
-                _folders.value = update.chatFolders
-                    .sortedBy { it.id }
-                    .map {
+                // Telegram sends folders in the user's chosen order; don't sort by internal ID.
+                _folders.value = update.chatFolders.map {
                         ChatFolderItem(it.id, it.name?.text?.text?.takeIf(String::isNotBlank) ?: "Папка")
                     }
             }
@@ -125,10 +142,24 @@ class Td(private val context: Context, private val secrets: Secrets) {
                 DeletedMessages(update.chatId, update.messageIds.toSet())
             )
             is TdApi.UpdateFile -> {
-                val local = update.file.local
+                val file = update.file
+                val local = file.local
                 if (local != null && local.isDownloadingCompleted && local.path.isNotBlank()) {
-                    _filePaths.value = _filePaths.value + (update.file.id to local.path)
-                    requestedPreviewIds.remove(update.file.id)
+                    _filePaths.value = _filePaths.value + (file.id to local.path)
+                    requestedPreviewIds.remove(file.id)
+                }
+                val trackedName = trackedDownloadNames[file.id]
+                if (trackedName != null && local != null) {
+                    _downloads.value = _downloads.value + (file.id to DownloadedFileItem(
+                        fileId = file.id,
+                        name = trackedName,
+                        downloadedBytes = if (local.isDownloadingCompleted) maxOf(file.size, file.expectedSize)
+                            else local.downloadedPrefixSize,
+                        totalBytes = maxOf(file.size, file.expectedSize),
+                        localPath = local.path,
+                        isComplete = local.isDownloadingCompleted && local.path.isNotBlank(),
+                        isDownloading = local.isDownloadingActive
+                    ))
                 }
             }
         }
@@ -212,7 +243,7 @@ class Td(private val context: Context, private val secrets: Secrets) {
                     systemLanguageCode = Locale.getDefault().language
                     deviceModel = "Android TV"
                     systemVersion = Build.VERSION.RELEASE
-                    applicationVersion = "0.2.0"
+                    applicationVersion = "0.3.0"
                 }
                 send(parameters)
             }
@@ -276,6 +307,7 @@ class Td(private val context: Context, private val secrets: Secrets) {
 
     suspend fun getAccountInfo(): AccountInfo {
         val me = request(TdApi.GetMe())
+        currentUserId = me.id
         val displayName = listOf(me.firstName, me.lastName).filter(String::isNotBlank).joinToString(" ")
             .ifBlank { me.usernames?.activeUsernames?.firstOrNull().orEmpty().ifBlank { "Telegram" } }
         return AccountInfo(
@@ -298,16 +330,32 @@ class Td(private val context: Context, private val secrets: Secrets) {
             val chat = request(TdApi.GetChat(id))
             val avatarId = chat.photo?.small?.id ?: 0
             val preview = previewText(chat.lastMessage)
+            val isPrivate = chat.type is TdApi.ChatTypePrivate
+            val isChannel = (chat.type as? TdApi.ChatTypeSupergroup)?.isChannel == true
+            val canSend = when {
+                isPrivate -> true
+                isChannel -> when (val status = chat.status) {
+                    is TdApi.ChatMemberStatusCreator -> true
+                    is TdApi.ChatMemberStatusAdministrator -> status.canPostMessages
+                    else -> false
+                }
+                else -> chat.permissions.canSendBasicMessages
+            }
             result += ChatItem(
                 id = chat.id,
                 title = chat.title,
                 subtitle = preview,
                 unreadCount = chat.unreadCount,
                 avatarFileId = avatarId,
-                lastMessageDate = chat.lastMessage?.date ?: 0
+                lastMessageDate = chat.lastMessage?.date ?: 0,
+                isPrivate = isPrivate,
+                isChannel = isChannel,
+                canSendMessages = canSend
             )
         }
-        return result
+        return result.sortedWith(
+            compareByDescending<ChatItem> { it.lastMessageDate }.thenBy { it.title.lowercase(Locale.ROOT) }
+        )
     }
 
     suspend fun openChat(chatId: Long) {
@@ -332,7 +380,7 @@ class Td(private val context: Context, private val secrets: Secrets) {
         })
         return result.messages.mapNotNull { toPost(chatId, it) }
             .distinctBy { it.messageId }
-            .sortedByDescending { it.messageId }
+            .sortedWith(compareByDescending<PostItem> { it.date }.thenByDescending { it.messageId })
     }
 
     fun mapMessage(chatId: Long, message: TdApi.Message): PostItem? = toPost(chatId, message)
@@ -347,10 +395,11 @@ class Td(private val context: Context, private val secrets: Secrets) {
             this.limit = limit.coerceIn(1, 100)
             filter = TdApi.SearchMessagesFilterEmpty()
         })
-        return result.messages.mapNotNull { toPost(chatId, it) }.sortedByDescending { it.date }
+        return result.messages.mapNotNull { toPost(chatId, it) }
+            .sortedWith(compareByDescending<PostItem> { it.date }.thenByDescending { it.messageId })
     }
 
-    private fun previewText(message: TdApi.Message?): String {
+    fun previewText(message: TdApi.Message?): String {
         if (message == null) return ""
         val content = message.content
         return when (content) {
@@ -381,7 +430,7 @@ class Td(private val context: Context, private val secrets: Secrets) {
         val post = when (content) {
             is TdApi.MessageText -> PostItem(
                 chatId, message.id,
-                content.text.text.lineSequence().firstOrNull().orEmpty().take(100).ifBlank { "Публикация" },
+                titleFrom(content.text.text, "Сообщение"),
                 content.text.text, message.date, PostKind.TEXT,
                 previewFileId = when (val preview = content.linkPreview?.type) {
                     is TdApi.LinkPreviewTypePhoto -> preview.photo.sizes.maxByOrNull { it.width * it.height }?.photo?.id ?: 0
@@ -449,17 +498,25 @@ class Td(private val context: Context, private val secrets: Secrets) {
             is TdApi.MessageDocument -> {
                 val document = content.document
                 val caption = content.caption.text
+                val extension = document.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
                 val isVideo = document.mimeType.startsWith("video/") ||
-                    document.fileName.substringAfterLast('.', "").lowercase() in
-                    setOf("mp4", "mkv", "avi", "mov", "webm", "ts", "m4v")
-                val fallbackTitle = if (isVideo) cleanFileTitle(document.fileName).ifBlank { "Видео" } else "Файл"
+                    extension in setOf("mp4", "mkv", "avi", "mov", "webm", "ts", "m4v")
+                val isImage = document.mimeType.startsWith("image/") ||
+                    extension in setOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
+                val fallbackTitle = when {
+                    isVideo -> cleanFileTitle(document.fileName).ifBlank { "Видео" }
+                    isImage -> cleanFileTitle(document.fileName).ifBlank { "Изображение" }
+                    else -> document.fileName.ifBlank { "Файл" }
+                }
                 PostItem(
                     chatId, message.id,
                     titleFrom(caption, fallbackTitle),
-                    caption, message.date, if (isVideo) PostKind.VIDEO else PostKind.FILE,
+                    caption, message.date,
+                    when { isVideo -> PostKind.VIDEO; isImage -> PostKind.PHOTO; else -> PostKind.FILE },
                     sizeBytes = maxOf(document.document.size, document.document.expectedSize),
                     mediaFileId = document.document.id,
-                    previewFileId = document.thumbnail?.file?.id ?: 0
+                    previewFileId = document.thumbnail?.file?.id ?: 0,
+                    fileName = document.fileName
                 )
             }
             is TdApi.MessageAnimation -> {
@@ -549,8 +606,54 @@ class Td(private val context: Context, private val secrets: Secrets) {
         }
     }
 
-    fun discard(fileId: Int) {
+    suspend fun sendText(chatId: Long, value: String): TdApi.Message {
+        val input = TdApi.InputMessageText(
+            TdApi.FormattedText(value.trim(), emptyArray()),
+            null,
+            true
+        )
+        return request(TdApi.SendMessage().apply {
+            this.chatId = chatId
+            options = TdApi.MessageSendOptions()
+            replyMarkup = null
+            inputMessageContent = input
+        })
+    }
+
+    fun requestFullDownload(fileId: Int, displayName: String) {
+        if (fileId <= 0) return
+        trackedDownloadNames[fileId] = displayName.ifBlank { "Файл $fileId" }
+        val existingPath = _filePaths.value[fileId].orEmpty()
+        if (existingPath.isNotBlank()) {
+            val file = _downloads.value[fileId]
+            _downloads.value = _downloads.value + (fileId to DownloadedFileItem(
+                fileId, trackedDownloadNames[fileId]!!, file?.totalBytes ?: 0L,
+                file?.totalBytes ?: 0L, existingPath, isComplete = true
+            ))
+            return
+        }
+        send(TdApi.DownloadFile().apply {
+            this.fileId = fileId
+            priority = 32
+            offset = 0
+            limit = 0
+            synchronous = false
+        })
+    }
+
+    fun deleteDownloadedFile(fileId: Int) {
         send(TdApi.CancelDownloadFile(fileId, false))
         send(TdApi.DeleteFile(fileId))
+        trackedDownloadNames.remove(fileId)
+        _downloads.value = _downloads.value - fileId
+        _filePaths.value = _filePaths.value - fileId
+    }
+
+    fun clearDownloadedFiles() {
+        _downloads.value.values.filter { it.isComplete }.forEach { deleteDownloadedFile(it.fileId) }
+    }
+
+    fun discard(fileId: Int) {
+        deleteDownloadedFile(fileId)
     }
 }
