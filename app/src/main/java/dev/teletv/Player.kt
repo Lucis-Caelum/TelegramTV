@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,7 +77,8 @@ fun PlayerScreen(td: Td, post: PostItem, onBack: () -> Unit) {
     var isPlaying by remember { mutableStateOf(true) }
     var buffering by remember { mutableStateOf(true) }
     var speed by remember { mutableStateOf(1f) }
-    var qualityLabel by remember { mutableStateOf("Авто") }
+    var selectedFileId by remember(post.mediaFileId) { mutableIntStateOf(post.mediaFileId) }
+    val usedFileIds = remember(post.mediaFileId) { mutableSetOf(post.mediaFileId) }
     val initialFocus = remember { FocusRequester() }
     val settingsEntryFocus = remember { FocusRequester() }
     val settingsFirstFocus = remember { FocusRequester() }
@@ -93,8 +95,7 @@ fun PlayerScreen(td: Td, post: PostItem, onBack: () -> Unit) {
             .setLoadControl(loadControl)
             .build()
             .apply {
-                val source = ProgressiveMediaSource.Factory(DataSource.Factory { TdDataSource(td) })
-                    .createMediaSource(MediaItem.fromUri("td://file/${post.mediaFileId}"))
+                val source = createTdMediaSource(td, post.mediaFileId)
                 setMediaSource(source)
                 addListener(object : Player.Listener {
                     override fun onPlayerError(exception: PlaybackException) {
@@ -116,7 +117,7 @@ fun PlayerScreen(td: Td, post: PostItem, onBack: () -> Unit) {
     DisposableEffect(player) {
         onDispose {
             player.release()
-            td.discard(post.mediaFileId)
+            usedFileIds.forEach(td::discard)
         }
     }
 
@@ -148,6 +149,17 @@ fun PlayerScreen(td: Td, post: PostItem, onBack: () -> Unit) {
         val max = player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
         player.seekTo(if (max != null) target.coerceAtMost(max) else target)
         currentPosition = player.currentPosition
+    }
+
+    fun selectQuality(variant: VideoVariant) {
+        if (variant.fileId == selectedFileId) return
+        val resumePosition = player.currentPosition.coerceAtLeast(0L)
+        usedFileIds.add(variant.fileId)
+        selectedFileId = variant.fileId
+        player.setMediaSource(createTdMediaSource(td, variant.fileId))
+        player.prepare()
+        player.seekTo(resumePosition)
+        player.playWhenReady = true
     }
 
     val audioChoices = player.currentTracks.groups
@@ -260,19 +272,22 @@ fun PlayerScreen(td: Td, post: PostItem, onBack: () -> Unit) {
                     FocusAction("×", playerPalette(), Modifier.width(46.dp), compact = true, focusRequester = settingsFirstFocus) { settingsVisible = false }
                 }
                 Text("Качество", color = Color(0xFFB7C7DA), fontSize = 14.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Авто", "1080p", "720p", "480p").forEach { label ->
-                        FocusAction(label, playerPalette(), Modifier.weight(1f), compact = true) {
-                            qualityLabel = label
-                            val size = when (label) {
-                                "1080p" -> 1920 to 1080
-                                "720p" -> 1280 to 720
-                                "480p" -> 854 to 480
-                                else -> 3840 to 2160
-                            }
-                            trackSelector.setParameters(
-                                trackSelector.buildUponParameters().setMaxVideoSize(size.first, size.second)
-                            )
+                if (post.variants.isEmpty()) {
+                    Text("Для этого файла нет отдельных вариантов качества", color = Color.White, fontSize = 15.sp)
+                } else {
+                    post.variants.sortedByDescending { it.width * it.height }.take(5).forEach { variant ->
+                        val label = when {
+                            variant.width > 0 && variant.height > 0 -> "${variant.height}p  ·  ${variant.width}×${variant.height}"
+                            variant.codec.isNotBlank() -> variant.codec
+                            else -> "Вариант видео"
+                        }
+                        FocusAction(
+                            if (selectedFileId == variant.fileId) "✓  $label" else label,
+                            playerPalette(),
+                            Modifier.fillMaxWidth(),
+                            compact = true
+                        ) {
+                            selectQuality(variant)
                         }
                     }
                 }
@@ -302,7 +317,6 @@ fun PlayerScreen(td: Td, post: PostItem, onBack: () -> Unit) {
                         }
                     }
                 }
-                Text("Качество: $qualityLabel", color = Color(0xFF8F9BAE), fontSize = 12.sp)
             }
         }
 
@@ -352,6 +366,10 @@ private fun TimelineControl(
         Text(if (duration > 0L) formatPlayerTime(duration) else "--:--", color = Color.White, fontSize = 14.sp)
     }
 }
+
+private fun createTdMediaSource(td: Td, fileId: Int): androidx.media3.exoplayer.source.MediaSource =
+    ProgressiveMediaSource.Factory(DataSource.Factory { TdDataSource(td) })
+        .createMediaSource(MediaItem.fromUri("td://file/$fileId"))
 
 private fun formatPlayerTime(milliseconds: Long): String {
     val total = (milliseconds / 1000L).coerceAtLeast(0L)
