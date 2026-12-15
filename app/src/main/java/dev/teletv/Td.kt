@@ -294,8 +294,6 @@ class Td(private val context: Context, private val secrets: Secrets) {
         val sent = request(
             TdApi.SendMessage().apply {
                 this.chatId = chatId
-                messageThreadId = 0L
-                replyToMessageId = 0L
                 options = TdApi.MessageSendOptions()
                 replyMarkup = null
                 inputMessageContent = content
