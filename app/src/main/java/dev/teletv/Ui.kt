@@ -26,13 +26,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.items as columnItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme as MobileMaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -50,11 +49,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.foundation.lazy.grid.TvGridCells
 import androidx.tv.foundation.lazy.grid.TvLazyVerticalGrid
-import androidx.tv.foundation.lazy.grid.items
+import androidx.tv.foundation.lazy.grid.items as gridItems
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
@@ -233,6 +234,7 @@ private fun AuthInput(
             value = value,
             onValueChange = { value = it },
             singleLine = true,
+            visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
             textStyle = TextStyle(color = palette.text, fontSize = 23.sp),
             modifier = Modifier.width(620.dp).background(palette.panel, RoundedCornerShape(14.dp))
                 .padding(horizontal = 24.dp, vertical = 22.dp),
@@ -264,6 +266,7 @@ private fun SideNavigation(
     val folders by vm.folders.collectAsState()
     val selected by vm.selectedFolder.collectAsState()
     val selectedId = selected?.id
+    LaunchedEffect(account.avatarFileId) { vm.td.requestPreview(account.avatarFileId) }
     Column(
         modifier.background(palette.panel).padding(horizontal = 20.dp, vertical = 22.dp)
             .focusGroup(),
@@ -290,7 +293,7 @@ private fun SideNavigation(
             modifier = Modifier.weight(1f, fill = false),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            items(folders, key = { it.id ?: -1 }) { folder ->
+            columnItems(folders, key = { it.id ?: -1 }) { folder ->
                 NavItem("▣", folder.title, palette, selected = selectedId == folder.id) {
                     onSelectFolder(folder)
                 }
@@ -372,8 +375,8 @@ private fun ChatHome(
                 verticalArrangement = Arrangement.spacedBy(25.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(filtered, key = { it.id }) { chat ->
-                    ChatCard(chat, paths, palette) { onOpenChat(chat) }
+                gridItems(filtered, key = { it.id }) { chat ->
+                    ChatCard(chat, vm.td, paths, palette) { onOpenChat(chat) }
                 }
             }
         }
@@ -424,11 +427,13 @@ private fun SearchBox(
 @Composable
 private fun ChatCard(
     chat: ChatItem,
+    td: Td,
     paths: Map<Int, String>,
     palette: TvPalette,
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(chat.avatarFileId) { td.requestPreview(chat.avatarFileId) }
     val scale by animateFloatAsState(if (focused) 1.045f else 1f, label = "chat-card-scale")
     Column(
         Modifier.fillMaxWidth().graphicsLayer { scaleX = scale; scaleY = scale }
@@ -521,8 +526,8 @@ private fun PostsScreen(
                 verticalArrangement = Arrangement.spacedBy(24.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(posts, key = { it.messageId }) { post ->
-                    PostCard(post, paths, palette) { onOpenPost(post) }
+                gridItems(posts, key = { it.messageId }) { post ->
+                    PostCard(post, vm.td, paths, palette) { onOpenPost(post) }
                 }
             }
         }
@@ -532,11 +537,13 @@ private fun PostsScreen(
 @Composable
 private fun PostCard(
     post: PostItem,
+    td: Td,
     paths: Map<Int, String>,
     palette: TvPalette,
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(post.previewFileId) { td.requestPreview(post.previewFileId) }
     val scale by animateFloatAsState(if (focused) 1.035f else 1f, label = "post-card-scale")
     Column(
         Modifier.fillMaxWidth().graphicsLayer { scaleX = scale; scaleY = scale }
@@ -591,6 +598,7 @@ private fun PostDetailsScreen(
     onPlay: () -> Unit
 ) {
     val paths by vm.td.filePaths.collectAsState()
+    LaunchedEffect(post.previewFileId) { vm.td.requestPreview(post.previewFileId) }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
             .padding(horizontal = 70.dp, vertical = 38.dp)
@@ -643,10 +651,14 @@ private fun ThemeCard(
     palette: TvPalette,
     onClick: (ThemeChoice) -> Unit
 ) {
+    var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (focused) 1.04f else 1f, label = "theme-card-scale")
     Column(
-        Modifier.width(280.dp).clip(RoundedCornerShape(16.dp))
-            .background(if (current == choice) palette.cardFocused else palette.card)
-            .border(if (current == choice) 2.dp else 1.dp, if (current == choice) palette.accent else palette.border, RoundedCornerShape(16.dp))
+        Modifier.width(280.dp).graphicsLayer { scaleX = scale; scaleY = scale }
+            .onFocusChanged { focused = it.isFocused }
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (focused || current == choice) palette.cardFocused else palette.card)
+            .border(if (focused || current == choice) 2.dp else 1.dp, if (focused || current == choice) palette.accent else palette.border, RoundedCornerShape(16.dp))
             .focusable().clickable { onClick(choice) }
             .padding(20.dp)
     ) {
