@@ -12,7 +12,7 @@ val telegramApiHash = providers.gradleProperty("TELEGRAM_API_HASH")
 
 android {
     namespace = "dev.teletv"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "dev.teletv"
