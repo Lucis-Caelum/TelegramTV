@@ -40,6 +40,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val account = MutableStateFlow(AccountInfo("Telegram"))
     val busy = MutableStateFlow(false)
     val loadingMorePosts = MutableStateFlow(false)
+    val sendingMessage = MutableStateFlow(false)
     private var loadedAllPosts = false
     val message = MutableStateFlow<String?>(null)
     val globalSearch = MutableStateFlow("")
@@ -217,6 +218,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } finally {
                 busy.value = false
+            }
+        }
+    }
+
+    fun sendText(chat: ChatItem, value: String, onSent: () -> Unit = {}) {
+        val text = value.trim()
+        if (text.isEmpty() || sendingMessage.value) return
+        viewModelScope.launch {
+            sendingMessage.value = true
+            try {
+                val sent = td.sendText(chat.id, text)
+                if (sent != null) {
+                    setFeedPosts(mergeFeedEntries(feedPosts.value + sent))
+                    onSent()
+                } else {
+                    message.value = "Telegram не вернул отправленное сообщение"
+                }
+            } catch (error: Exception) {
+                message.value = error.message ?: "Не удалось отправить сообщение"
+            } finally {
+                sendingMessage.value = false
             }
         }
     }

@@ -520,10 +520,10 @@ private fun DesktopConversation(vm: AppViewModel, chat: ChatItem, palette: TvPal
             )
         }
         when {
-            busy && posts.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            busy && posts.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text("Загружаем сообщения…", color = palette.muted, fontSize = 22.sp)
             }
-            posts.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            posts.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text(
                     if (search.isBlank()) "В этом чате пока нет сообщений" else "Ничего не найдено",
                     color = palette.muted,
@@ -533,7 +533,7 @@ private fun DesktopConversation(vm: AppViewModel, chat: ChatItem, palette: TvPal
             else -> LazyColumn(
                 state = listState,
                 reverseLayout = true,
-                modifier = Modifier.fillMaxSize().padding(horizontal = 42.dp).focusGroup(),
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 42.dp).focusGroup(),
                 contentPadding = PaddingValues(top = 22.dp, bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
@@ -566,6 +566,64 @@ private fun DesktopConversation(vm: AppViewModel, chat: ChatItem, palette: TvPal
                         )
                     }
                 }
+            }
+        }
+        if (search.isBlank()) {
+            DesktopMessageComposer(
+                vm = vm,
+                chat = chat,
+                palette = palette
+            )
+        }
+    }
+}
+
+@Composable
+private fun DesktopMessageComposer(
+    vm: AppViewModel,
+    chat: ChatItem,
+    palette: TvPalette
+) {
+    var draft by remember(chat.id) { mutableStateOf("") }
+    val sending by vm.sendingMessage.collectAsState()
+
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 42.dp, vertical = 13.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.panel)
+            .border(1.dp, palette.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 15.dp, vertical = 9.dp)
+            .focusGroup(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BasicTextField(
+            value = draft,
+            onValueChange = { draft = it },
+            textStyle = TextStyle(color = palette.text, fontSize = 18.sp),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(palette.accent),
+            modifier = Modifier.weight(1f).heightIn(min = 40.dp, max = 96.dp)
+                .padding(end = 14.dp),
+            decorationBox = { inner ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (draft.isBlank()) {
+                        Text(
+                            "Сообщение…",
+                            color = palette.muted,
+                            fontSize = 17.sp
+                        )
+                    }
+                    inner()
+                }
+            }
+        )
+        FocusPanel(
+            if (sending) "Отправка…" else "Отправить",
+            palette,
+            Modifier.width(155.dp),
+            selected = false
+        ) {
+            if (draft.isNotBlank() && !sending) {
+                vm.sendText(chat, draft) { draft = "" }
             }
         }
     }

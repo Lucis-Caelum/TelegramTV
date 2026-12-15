@@ -285,6 +285,24 @@ class Td(private val context: Context, private val secrets: Secrets) {
         ).also { requestPreview(it.avatarFileId) }
     }
 
+    suspend fun sendText(chatId: Long, value: String): FeedEntry? {
+        val content = TdApi.InputMessageText(
+            TdApi.FormattedText(value.trim(), emptyArray()),
+            false,
+            true
+        )
+        val sent = request(
+            TdApi.SendMessage(
+                chatId,
+                0L,
+                TdApi.SendMessageOptions(),
+                null,
+                content
+            )
+        )
+        return mapFeedMessage(chatId, sent)
+    }
+
     suspend fun loadChats(folder: ChatFolderItem? = null): List<ChatItem> {
         val list: TdApi.ChatList = folder?.id?.let { TdApi.ChatListFolder(it) } ?: TdApi.ChatListMain()
         try {
