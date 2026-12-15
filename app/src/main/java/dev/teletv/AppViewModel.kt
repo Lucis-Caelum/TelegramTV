@@ -3,6 +3,8 @@ package dev.teletv
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
@@ -32,6 +34,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val message = MutableStateFlow<String?>(null)
     val globalSearch = MutableStateFlow("")
     val postSearch = MutableStateFlow("")
+    private var searchJob: Job? = null
+
     val theme = MutableStateFlow(
         runCatching { ThemeChoice.valueOf(preferences.getString("theme", ThemeChoice.DARK.name)!!) }
             .getOrDefault(ThemeChoice.DARK)
@@ -116,12 +120,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun searchInChat(chat: ChatItem, query: String) {
         postSearch.value = query
-        viewModelScope.launch {
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            if (query.isNotBlank()) delay(350)
             busy.value = true
             try {
                 posts.value = if (query.isBlank()) td.loadPosts(chat.id) else td.searchPosts(chat.id, query)
             } catch (error: Exception) {
-                message.value = error.message ?: "Не удалось выполнить поиск"
+                if (error !is kotlinx.coroutines.CancellationException) {
+                    message.value = error.message ?: "Не удалось выполнить поиск"
+                }
             } finally {
                 busy.value = false
             }
