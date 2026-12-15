@@ -78,6 +78,8 @@ fun PlayerScreen(td: Td, post: PostItem, onBack: () -> Unit) {
     var speed by remember { mutableStateOf(1f) }
     var qualityLabel by remember { mutableStateOf("Авто") }
     val initialFocus = remember { FocusRequester() }
+    val settingsEntryFocus = remember { FocusRequester() }
+    val settingsFirstFocus = remember { FocusRequester() }
     val trackSelector = remember { DefaultTrackSelector(context) }
 
     val player = remember(post.mediaFileId) {
@@ -119,6 +121,16 @@ fun PlayerScreen(td: Td, post: PostItem, onBack: () -> Unit) {
     }
 
     BackHandler(enabled = settingsVisible) { settingsVisible = false }
+
+    LaunchedEffect(settingsVisible) {
+        if (settingsVisible) {
+            delay(80)
+            runCatching { settingsFirstFocus.requestFocus() }
+        } else if (controlsVisible) {
+            delay(80)
+            runCatching { settingsEntryFocus.requestFocus() }
+        }
+    }
 
     LaunchedEffect(player) {
         delay(300)
@@ -221,13 +233,13 @@ fun PlayerScreen(td: Td, post: PostItem, onBack: () -> Unit) {
                 ) {
                     FocusAction("↶ 15с", playerPalette(), Modifier.width(150.dp)) { seekBy(-15_000) }
                     Spacer(Modifier.width(18.dp))
-                    FocusAction(if (isPlaying) "Ⅱ  Пауза" else "▶  Плей", playerPalette(), Modifier.width(190.dp), onClick = {
+                    FocusAction(if (isPlaying) "Ⅱ  Пауза" else "▶  Плей", playerPalette(), Modifier.width(190.dp), focusRequester = initialFocus, onClick = {
                         if (player.isPlaying) player.pause() else player.play()
                     })
                     Spacer(Modifier.width(18.dp))
                     FocusAction("15с ↷", playerPalette(), Modifier.width(150.dp)) { seekBy(15_000) }
                     Spacer(Modifier.width(18.dp))
-                    FocusAction("⚙  Настройки", playerPalette(), Modifier.width(190.dp)) {
+                    FocusAction("⚙  Настройки", playerPalette(), Modifier.width(190.dp), focusRequester = settingsEntryFocus) {
                         settingsVisible = !settingsVisible
                     }
                 }
@@ -245,7 +257,7 @@ fun PlayerScreen(td: Td, post: PostItem, onBack: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Настройки видео", color = Color.White, fontSize = 22.sp)
                     Spacer(Modifier.weight(1f))
-                    FocusAction("×", playerPalette(), Modifier.width(46.dp), compact = true) { settingsVisible = false }
+                    FocusAction("×", playerPalette(), Modifier.width(46.dp), compact = true, focusRequester = settingsFirstFocus) { settingsVisible = false }
                 }
                 Text("Качество", color = Color(0xFFB7C7DA), fontSize = 14.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
