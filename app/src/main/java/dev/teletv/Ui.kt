@@ -52,6 +52,7 @@ fun App(vm: AppViewModel) {
     val auth by vm.td.auth.collectAsState()
     val screen by vm.screen.collectAsState()
     val msg by vm.message.collectAsState()
+    val authStatus by vm.td.authStatus.collectAsState()
 
     LaunchedEffect(msg) {
         if (msg != null) {
@@ -100,12 +101,16 @@ fun App(vm: AppViewModel) {
             is AuthStep.Unsupported -> CenterText("Этот способ входа не поддерживается: ${a.state}")
         }
 
-        msg?.let {
-            Text(
-                it,
-                color = Color(0xFFFF6B6B),
-                modifier = Modifier.align(Alignment.BottomCenter)
-            )
+        Column(
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            authStatus?.let {
+                Text(it, color = Color(0xFFB8C7FF))
+            }
+            msg?.let {
+                Text(it, color = Color(0xFFFF6B6B))
+            }
         }
     }
 }
