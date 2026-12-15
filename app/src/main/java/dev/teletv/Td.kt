@@ -53,6 +53,9 @@ class Td(private val context: Context, private val secrets: Secrets) {
 
     val errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
+    private val _authStatus = MutableStateFlow<String?>(null)
+    val authStatus: StateFlow<String?> = _authStatus
+
     // TDLib допускает только один активный запрос авторизации одновременно.
     private val authRequestLock = Any()
     private var pendingAuthStep: AuthStep? = null
@@ -74,25 +77,66 @@ class Td(private val context: Context, private val secrets: Secrets) {
         if (o is TdApi.UpdateAuthorizationState) handleAuth(o.authorizationState)
     }
 
+    private fun clearPendingAuth(step: AuthStep) {
+        synchronized(authRequestLock) {
+            if (pendingAuthStep == step) pendingAuthStep = null
+        }
+    }
+
     private fun setAuthStep(step: AuthStep) {
         synchronized(authRequestLock) {
             if (pendingAuthStep != null && pendingAuthStep != step) pendingAuthStep = null
         }
+        _authStatus.value = null
         _auth.value = step
+    }
+
+    private fun isSameAuthStep(state: TdApi.AuthorizationState, step: AuthStep): Boolean = when (step) {
+        AuthStep.Phone -> state is TdApi.AuthorizationStateWaitPhoneNumber
+        AuthStep.Code -> state is TdApi.AuthorizationStateWaitCode
+        AuthStep.Password -> state is TdApi.AuthorizationStateWaitPassword
+        else -> false
     }
 
     private fun sendAuth(step: AuthStep, function: TdApi.Function<*>) {
         val c = client ?: return
         synchronized(authRequestLock) {
-            if (pendingAuthStep != null) return
+            if (_auth.value != step || pendingAuthStep != null) return
             pendingAuthStep = step
         }
+        _authStatus.value = "Отправляю запрос в Telegram…"
+
         c.send(function) { result ->
-            if (result is TdApi.Error) {
-                synchronized(authRequestLock) {
-                    if (pendingAuthStep == step) pendingAuthStep = null
+            when (result) {
+                is TdApi.Error -> {
+                    clearPendingAuth(step)
+                    _authStatus.value = null
+                    errors.tryEmit("${result.message} (${result.code})")
                 }
-                errors.tryEmit("${result.message} (${result.code})")
+                is TdApi.Ok -> {
+                    // AuthorizationState is normally delivered as an update. Query it as a
+                    // fallback too, so the UI cannot silently remain on an obsolete login step.
+                    _authStatus.value = "Запрос принят. Проверяю состояние входа…"
+                    c.send(TdApi.GetAuthorizationState()) { state ->
+                        if (state is TdApi.AuthorizationState) {
+                            if (isSameAuthStep(state, step)) {
+                                clearPendingAuth(step)
+                                _authStatus.value = "Telegram пока оставил прежний этап входа. Проверь номер и подключение к сети, затем попробуй ещё раз."
+                            } else {
+                                handleAuth(state)
+                            }
+                        } else if (state is TdApi.Error) {
+                            clearPendingAuth(step)
+                            _authStatus.value = null
+                            errors.tryEmit("Не удалось проверить состояние входа: ${state.message} (${state.code})")
+                        }
+                    }
+                }
+                else -> {
+                    clearPendingAuth(step)
+                    _authStatus.value = null
+                    errors.tryEmit("Неожиданный ответ Telegram: ${result.javaClass.simpleName}")
+                }
             }
         }
     }
