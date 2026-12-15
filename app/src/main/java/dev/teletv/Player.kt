@@ -3,6 +3,7 @@
 package dev.teletv
 
 import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -117,6 +118,8 @@ fun PlayerScreen(td: Td, post: PostItem, onBack: () -> Unit) {
         }
     }
 
+    BackHandler(enabled = settingsVisible) { settingsVisible = false }
+
     LaunchedEffect(player) {
         delay(300)
         runCatching { initialFocus.requestFocus() }
@@ -161,10 +164,10 @@ fun PlayerScreen(td: Td, post: PostItem, onBack: () -> Unit) {
                     }
                     Key.MediaPlay -> { player.play(); controlsVisible = true; true }
                     Key.MediaPause -> { player.pause(); controlsVisible = true; true }
-                    Key.DirectionUp, Key.DirectionDown -> {
+                    Key.DirectionUp, Key.DirectionDown -> if (!controlsVisible) {
                         controlsVisible = true
                         true
-                    }
+                    } else false
                     Key.DirectionLeft -> if (!controlsVisible) {
                         seekBy(-15_000)
                         true
