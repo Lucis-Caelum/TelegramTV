@@ -218,7 +218,13 @@ fun App(vm: AppViewModel, palette: TvPalette) {
                                     onBack = { vm.back() },
                                     onPlay = { vm.play(current.post, current.chat) }
                                 )
+                                is Screen.Gallery -> MediaGalleryScreen(
+                                    vm, current.items, current.caption, current.chat, palette, current.startIndex
+                                ) { vm.back() }
+                                is Screen.Document -> DocumentViewerScreen(vm, current.post, current.chat, palette) { vm.back() }
                                 is Screen.Comments -> DesktopCommentsScreen(vm, current.post, current.chat, palette)
+                                Screen.Profile -> ProfileScreen(vm, palette) { vm.back() }
+                                Screen.Downloads -> DownloadsScreen(vm, palette) { vm.back() }
                                 Screen.Settings -> SettingsScreen(vm, palette) { vm.back() }
                                 is Screen.Play -> Unit
                             }

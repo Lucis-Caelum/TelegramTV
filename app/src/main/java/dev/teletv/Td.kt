@@ -325,6 +325,7 @@ class Td(private val context: Context, private val secrets: Secrets) {
             if (error.code != 404) throw error
         }
         val ids = request(TdApi.GetChats(list, 100)).chatIds
+        if (currentUserId <= 0L) currentUserId = request(TdApi.GetMe()).id
         val result = ArrayList<ChatItem>(ids.size)
         for (id in ids) {
             val chat = request(TdApi.GetChat(id))
@@ -334,11 +335,16 @@ class Td(private val context: Context, private val secrets: Secrets) {
             val isChannel = (chat.type as? TdApi.ChatTypeSupergroup)?.isChannel == true
             val canSend = when {
                 isPrivate -> true
-                isChannel -> when (val status = chat.status) {
-                    is TdApi.ChatMemberStatusCreator -> true
-                    is TdApi.ChatMemberStatusAdministrator -> status.canPostMessages
-                    else -> false
-                }
+                isChannel -> runCatching {
+                    val member = request(
+                        TdApi.GetChatMember(chat.id, TdApi.MessageSenderUser(currentUserId))
+                    )
+                    when (val status = member.status) {
+                        is TdApi.ChatMemberStatusCreator -> true
+                        is TdApi.ChatMemberStatusAdministrator -> status.canPostMessages
+                        else -> false
+                    }
+                }.getOrDefault(false)
                 else -> chat.permissions.canSendBasicMessages
             }
             result += ChatItem(

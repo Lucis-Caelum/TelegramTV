@@ -212,8 +212,8 @@ fun DocumentViewerScreen(
     val paths by vm.td.filePaths.collectAsState()
     val downloads by vm.downloadedFiles.collectAsState()
     val path = paths[post.mediaFileId]
-    val extension = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
     val fileName = post.fileName.ifBlank { post.title.ifBlank { "Файл" } }
+    val extension = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
     var textContent by remember(post.mediaFileId) { mutableStateOf<String?>(null) }
     var loadError by remember(post.mediaFileId) { mutableStateOf<String?>(null) }
     var pdfPage by remember(post.mediaFileId) { mutableIntStateOf(0) }
