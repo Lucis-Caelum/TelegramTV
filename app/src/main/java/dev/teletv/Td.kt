@@ -338,7 +338,7 @@ class Td(private val context: Context, private val secrets: Secrets) {
     fun mapMessage(chatId: Long, message: TdApi.Message): PostItem? = toPost(chatId, message)
 
     suspend fun searchPosts(chatId: Long, query: String, limit: Int = 50): List<PostItem> {
-        if (query.isBlank()) return loadPosts(chatId, limit)
+        if (query.isBlank()) return loadPosts(chatId, limit = limit)
         val result = request(TdApi.SearchChatMessages().apply {
             this.chatId = chatId
             this.query = query.trim()
