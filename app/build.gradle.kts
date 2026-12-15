@@ -46,7 +46,9 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.10.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material3:material3")
+    implementation("androidx.tv:tv-material:1.0.1")
+    implementation("androidx.tv:tv-foundation:1.0.0")
+    implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("androidx.activity:activity-compose:1.9.2")
 
     implementation("androidx.media3:media3-exoplayer:1.4.1")
