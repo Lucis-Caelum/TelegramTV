@@ -430,13 +430,20 @@ class Td(private val context: Context, private val secrets: Secrets) {
             }
             is TdApi.MessagePhoto -> {
                 val photo = content.photo
-                val preview = photo.sizes.maxByOrNull { it.width * it.height }?.photo?.id ?: 0
+                val fullSize = photo.sizes.maxByOrNull { it.width * it.height }
+                // Use a modest preview in the message list; download the original only
+                // when the user opens the photo. This keeps TV memory and network use down.
+                val previewSize = photo.sizes
+                    .filter { maxOf(it.width, it.height) <= 640 }
+                    .maxByOrNull { it.width * it.height }
+                    ?: photo.sizes.minByOrNull { it.width * it.height }
                 PostItem(
                     chatId, message.id,
                     titleFrom(content.caption.text, "Фото"),
                     content.caption.text, message.date, PostKind.PHOTO,
-                    sizeBytes = photo.sizes.maxByOrNull { it.width * it.height }?.photo?.size ?: 0,
-                    mediaFileId = preview, previewFileId = preview
+                    sizeBytes = fullSize?.photo?.size ?: 0,
+                    mediaFileId = fullSize?.photo?.id ?: previewSize?.photo?.id ?: 0,
+                    previewFileId = previewSize?.photo?.id ?: fullSize?.photo?.id ?: 0
                 )
             }
             is TdApi.MessageDocument -> {
@@ -446,10 +453,14 @@ class Td(private val context: Context, private val secrets: Secrets) {
                     document.fileName.substringAfterLast('.', "").lowercase() in
                     setOf("mp4", "mkv", "avi", "mov", "webm", "ts", "m4v")
                 val fallbackTitle = if (isVideo) cleanFileTitle(document.fileName).ifBlank { "Видео" } else "Файл"
+                val videoDuration = document.attributes
+                    .filterIsInstance<TdApi.DocumentAttributeVideo>()
+                    .firstOrNull()?.duration?.toInt() ?: 0
                 PostItem(
                     chatId, message.id,
                     titleFrom(caption, fallbackTitle),
                     caption, message.date, if (isVideo) PostKind.VIDEO else PostKind.FILE,
+                    durationSec = videoDuration,
                     sizeBytes = maxOf(document.document.size, document.document.expectedSize),
                     mediaFileId = document.document.id,
                     previewFileId = document.thumbnail?.file?.id ?: 0

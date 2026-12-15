@@ -123,6 +123,7 @@ fun DesktopApp(vm: AppViewModel, palette: TvPalette) {
                 is Screen.Posts -> DesktopShell(vm, current.chat, palette)
                 is Screen.PostDetails -> DesktopPostDetails(vm, current.post, current.chat, palette)
                 is Screen.Play -> PlayerScreen(vm.td, current.post) { vm.back() }
+                is Screen.Comments -> DesktopCommentsScreen(vm, current.post, current.chat, palette)
                 Screen.Settings -> DesktopSettings(vm, palette)
             }
             is AuthStep.Unsupported -> DesktopNotice(
@@ -542,7 +543,8 @@ private fun DesktopConversation(vm: AppViewModel, chat: ChatItem, palette: TvPal
                         palette = palette,
                         paths = paths,
                         td = vm.td,
-                        onOpenPost = { vm.openPost(entry.post, chat) },
+                        onOpenPost = { selectedPost -> vm.openPost(selectedPost, chat) },
+                        onOpenComments = { vm.openComments(entry.post, chat) },
                         onPlay = { media ->
                             vm.play(
                                 media.copy(
@@ -576,12 +578,27 @@ private fun TelegramMessage(
     palette: TvPalette,
     paths: Map<Int, String>,
     td: Td,
-    onOpenPost: () -> Unit,
+    onOpenPost: (PostItem) -> Unit,
+    onOpenComments: () -> Unit,
     onPlay: (PostItem) -> Unit
 ) {
     val post = entry.post
+    var focused by remember(entry.key) { mutableStateOf(false) }
+    val scale by animateFloatAsState(if (focused) 1.012f else 1f, label = "message-focus")
     Column(
-        Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 5.dp),
+        Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 5.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .onFocusChanged { focused = it.hasFocus }
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (focused) palette.cardFocused.copy(alpha = 0.62f) else Color.Transparent)
+            .border(
+                if (focused) 2.dp else 1.dp,
+                if (focused) palette.accent else Color.Transparent,
+                RoundedCornerShape(9.dp)
+            )
+            .focusable()
+            .clickable { onOpenPost(post) }
+            .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -615,7 +632,7 @@ private fun TelegramMessage(
                     width = 850.dp,
                     onClick = {
                         if (entry.mediaItems.first().kind == PostKind.VIDEO) onPlay(entry.mediaItems.first())
-                        else onOpenPost()
+                        else onOpenPost(entry.mediaItems.first())
                     }
                 )
             }
@@ -634,7 +651,7 @@ private fun TelegramMessage(
                             td = td,
                             width = 285.dp,
                             onClick = {
-                                if (media.kind == PostKind.VIDEO) onPlay(media) else onOpenPost()
+                                if (media.kind == PostKind.VIDEO) onPlay(media) else onOpenPost(media)
                             }
                         )
                     }
@@ -662,7 +679,12 @@ private fun TelegramMessage(
                 Spacer(Modifier.width(14.dp))
             }
             if (entry.commentCount > 0) {
-                Text("Комментарии · ${entry.commentCount}", color = palette.muted, fontSize = 12.sp)
+                FocusPanel(
+                    "Комментарии · ${entry.commentCount}",
+                    palette,
+                    Modifier.width(205.dp),
+                    onClick = onOpenComments
+                )
             }
         }
         Box(
@@ -754,6 +776,128 @@ private fun TelegramMedia(
 }
 
 @Composable
+fun DesktopCommentsScreen(
+    vm: AppViewModel,
+    post: PostItem,
+    chat: ChatItem,
+    palette: TvPalette
+) {
+    val replies by vm.threadMessages.collectAsState()
+    val loading by vm.loadingThread.collectAsState()
+    val paths by vm.td.filePaths.collectAsState()
+
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 46.dp, vertical = 26.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FocusPanel("‹  Назад", palette, Modifier.width(150.dp)) { vm.back() }
+            Column(Modifier.padding(start = 18.dp)) {
+                Text("Комментарии", color = palette.text, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                Text(chat.title, color = palette.muted, fontSize = 14.sp)
+            }
+        }
+
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                .background(palette.panel).padding(18.dp)
+        ) {
+            Text(post.title, color = palette.text, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            if (post.text.isNotBlank()) {
+                Text(
+                    post.text,
+                    color = palette.muted,
+                    fontSize = 16.sp,
+                    lineHeight = 23.sp,
+                    modifier = Modifier.padding(top = 7.dp)
+                )
+            }
+            Text(desktopDate(post.date), color = palette.muted, fontSize = 12.sp,
+                modifier = Modifier.padding(top = 8.dp))
+        }
+
+        Spacer(Modifier.height(15.dp))
+        when {
+            loading && replies.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("Загружаем комментарии…", color = palette.muted, fontSize = 20.sp)
+            }
+            replies.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    "Комментарии недоступны или пока отсутствуют.",
+                    color = palette.muted,
+                    fontSize = 19.sp
+                )
+            }
+            else -> LazyColumn(
+                Modifier.fillMaxSize().focusGroup(),
+                contentPadding = PaddingValues(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(replies, key = { it.messageId }) { reply ->
+                    var focused by remember(reply.messageId) { mutableStateOf(false) }
+                    val scale by animateFloatAsState(
+                        if (focused) 1.01f else 1f,
+                        label = "comment-focus"
+                    )
+                    LaunchedEffect(reply.previewFileId) { vm.td.requestPreview(reply.previewFileId) }
+                    Column(
+                        Modifier.fillMaxWidth().graphicsLayer { scaleX = scale; scaleY = scale }
+                            .onFocusChanged { focused = it.isFocused }
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (focused) palette.cardFocused else palette.card)
+                            .border(
+                                if (focused) 2.dp else 1.dp,
+                                if (focused) palette.accent else palette.border.copy(alpha = 0.25f),
+                                RoundedCornerShape(9.dp)
+                            )
+                            .focusable()
+                            .clickable {
+                                if (reply.kind == PostKind.VIDEO) vm.play(reply, chat)
+                                else vm.openPost(reply, chat)
+                            }
+                            .padding(15.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Ответ",
+                                color = palette.accent,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Text(desktopDate(reply.date), color = palette.muted, fontSize = 12.sp)
+                        }
+                        if (reply.text.isNotBlank()) {
+                            Text(
+                                reply.text,
+                                color = palette.text,
+                                fontSize = 17.sp,
+                                lineHeight = 24.sp,
+                                modifier = Modifier.padding(top = 7.dp)
+                            )
+                        } else {
+                            Text(reply.title, color = palette.text, fontSize = 16.sp,
+                                modifier = Modifier.padding(top = 7.dp))
+                        }
+                        if (reply.previewFileId > 0 && paths[reply.previewFileId] != null) {
+                            AsyncImage(
+                                model = paths[reply.previewFileId],
+                                contentDescription = reply.title,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.padding(top = 10.dp)
+                                    .widthIn(max = 640.dp).heightIn(max = 230.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun DesktopPostDetails(
     vm: AppViewModel,
     post: PostItem,
@@ -761,7 +905,8 @@ private fun DesktopPostDetails(
     palette: TvPalette
 ) {
     val paths by vm.td.filePaths.collectAsState()
-    LaunchedEffect(post.previewFileId) { vm.td.requestPreview(post.previewFileId) }
+    val detailImageId = if (post.kind == PostKind.PHOTO && post.mediaFileId > 0) post.mediaFileId else post.previewFileId
+    LaunchedEffect(detailImageId) { vm.td.requestPreview(detailImageId) }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
@@ -775,9 +920,9 @@ private fun DesktopPostDetails(
         } else {
             Text(post.title, color = palette.text, fontSize = 32.sp, fontWeight = FontWeight.Bold)
         }
-        if (post.previewFileId > 0 && paths[post.previewFileId] != null) {
+        if (detailImageId > 0 && paths[detailImageId] != null) {
             AsyncImage(
-                model = paths[post.previewFileId],
+                model = paths[detailImageId],
                 contentDescription = post.title,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.widthIn(max = 1100.dp).fillMaxWidth()

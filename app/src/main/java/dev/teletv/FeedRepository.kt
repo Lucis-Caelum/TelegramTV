@@ -51,6 +51,23 @@ suspend fun Td.loadFeedPage(
     return mergeFeedEntries(result.messages.mapNotNull { mapFeedMessage(chatId, it) })
 }
 
+suspend fun Td.loadCommentThread(
+    channelChatId: Long,
+    messageId: Long,
+    limit: Int = 50
+): List<PostItem> {
+    val result = request(TdApi.GetMessageThreadHistory().apply {
+        chatId = channelChatId
+        this.messageId = messageId
+        fromMessageId = 0L
+        offset = 0
+        this.limit = limit.coerceIn(1, 100)
+    })
+    return result.messages
+        .mapNotNull { message -> mapMessage(message.chatId, message) }
+        .sortedBy { it.messageId }
+}
+
 suspend fun Td.searchFeedPage(
     chatId: Long,
     query: String,

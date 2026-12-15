@@ -218,6 +218,7 @@ fun App(vm: AppViewModel, palette: TvPalette) {
                                     onBack = { vm.back() },
                                     onPlay = { vm.play(current.post, current.chat) }
                                 )
+                                is Screen.Comments -> DesktopCommentsScreen(vm, current.post, current.chat, palette)
                                 Screen.Settings -> SettingsScreen(vm, palette) { vm.back() }
                                 is Screen.Play -> Unit
                             }

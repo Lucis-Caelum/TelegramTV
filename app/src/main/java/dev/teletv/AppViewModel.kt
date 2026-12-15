@@ -15,6 +15,7 @@ sealed interface Screen {
     data class Posts(val chat: ChatItem) : Screen
     data class PostDetails(val post: PostItem, val chat: ChatItem) : Screen
     data class Play(val post: PostItem, val chat: ChatItem) : Screen
+    data class Comments(val post: PostItem, val chat: ChatItem) : Screen
     data object Settings : Screen
 }
 
@@ -31,6 +32,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // Keep the original PostItem flow for compatibility with the archived early UI.
     val posts = MutableStateFlow<List<PostItem>>(emptyList())
     val feedPosts = MutableStateFlow<List<FeedEntry>>(emptyList())
+    val threadMessages = MutableStateFlow<List<PostItem>>(emptyList())
+    val loadingThread = MutableStateFlow(false)
 
     val folders = td.folders
     val selectedFolder = MutableStateFlow<ChatFolderItem?>(null)
@@ -222,6 +225,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         screen.value = Screen.PostDetails(post, chat)
     }
 
+    fun openComments(post: PostItem, chat: ChatItem) {
+        screen.value = Screen.Comments(post, chat)
+        threadMessages.value = emptyList()
+        viewModelScope.launch {
+            loadingThread.value = true
+            try {
+                threadMessages.value = td.loadCommentThread(chat.id, post.messageId, 50)
+            } catch (error: Exception) {
+                message.value = error.message ?: "Не удалось загрузить комментарии"
+            } finally {
+                loadingThread.value = false
+            }
+        }
+    }
+
     fun play(post: PostItem, chat: ChatItem) {
         screen.value = Screen.Play(post, chat)
     }
@@ -235,6 +253,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         screen.value = when (val current = screen.value) {
             is Screen.Play -> Screen.Posts(current.chat)
             is Screen.PostDetails -> Screen.Posts(current.chat)
+            is Screen.Comments -> Screen.Posts(current.chat)
             is Screen.Posts -> {
                 td.closeChat(current.chat.id)
                 setFeedPosts(emptyList())
@@ -249,6 +268,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         screen.value = Screen.Chats
         chats.value = emptyList()
         setFeedPosts(emptyList())
+        threadMessages.value = emptyList()
         td.logout()
     }
 }
