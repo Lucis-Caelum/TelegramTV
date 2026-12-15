@@ -341,7 +341,7 @@ class Td(private val context: Context, private val secrets: Secrets) {
                     )
                     when (val status = member.status) {
                         is TdApi.ChatMemberStatusCreator -> true
-                        is TdApi.ChatMemberStatusAdministrator -> status.canPostMessages
+                        is TdApi.ChatMemberStatusAdministrator -> status.rights.canPostMessages
                         else -> false
                     }
                 }.getOrDefault(false)
