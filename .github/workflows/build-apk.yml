@@ -2,7 +2,7 @@ name: Build TelegramTV APK
 
 on:
   push:
-    branches: [main, "release/0.2.0"]
+    branches: [main, "release/0.2.0", "desktop-rebuild/0.2.0"]
     paths:
       - "app/**"
       - "*.gradle.kts"
@@ -110,11 +110,15 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: TelegramTV v0.2.0
           body: |
-            TelegramTV 0.2.0
+            TelegramTV 0.2.0 — desktop-style Android TV client.
 
-            - Reworked Android TV navigation and focus behavior.
-            - Improved chat cards, channel feed, pagination and message metadata.
-            - Added app icon, startup splash and persistent release signing.
+            - Three-pane chat navigation adapted for D-pad.
+            - Telegram message history with correct pagination.
+            - Media albums grouped as a single post with captions.
+            - Streamed video playback through TDLib.
+            - Process-wide TDLib lifecycle to prevent duplicate database locks.
+            - Updated Android TV banner and launcher icons.
+            - Persistent release signing.
           files: app/build/outputs/apk/release/telegramtv-0.2.0.apk
           fail_on_unmatched_files: true
           make_latest: true

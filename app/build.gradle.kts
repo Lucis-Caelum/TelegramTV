@@ -24,7 +24,7 @@ android {
         applicationId = "dev.teletv"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
+        versionCode = 3
         versionName = "0.2.0"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
 
@@ -43,7 +43,7 @@ android {
 
     buildTypes {
         debug {
-            // Debug builds are for CI testing only. Distribution uses the persistent release key.
+            // Debug builds are for CI testing only.
         }
         release {
             isMinifyEnabled = false

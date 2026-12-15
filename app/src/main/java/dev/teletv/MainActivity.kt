@@ -18,7 +18,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val theme by vm.theme.collectAsState()
             MaterialTheme {
-                App(vm, paletteFor(theme))
+                DesktopApp(vm, paletteFor(theme))
             }
         }
     }

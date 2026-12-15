@@ -20,13 +20,18 @@ sealed interface Screen {
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
+    private val appContainer = app as TelegramTvApp
     private val preferences = app.getSharedPreferences("tv_ui", 0)
-    private val secrets = Secrets(app)
-    val td = Td(app, secrets)
+    private val secrets = appContainer.secrets
+    val td = appContainer.td
 
     val screen = MutableStateFlow<Screen>(Screen.Chats)
     val chats = MutableStateFlow<List<ChatItem>>(emptyList())
+
+    // Keep the original PostItem flow for compatibility with the archived early UI.
     val posts = MutableStateFlow<List<PostItem>>(emptyList())
+    val feedPosts = MutableStateFlow<List<FeedEntry>>(emptyList())
+
     val folders = td.folders
     val selectedFolder = MutableStateFlow<ChatFolderItem?>(null)
     val account = MutableStateFlow(AccountInfo("Telegram"))
@@ -43,8 +48,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .getOrDefault(ThemeChoice.DARK)
     )
 
+    private fun setFeedPosts(entries: List<FeedEntry>) {
+        feedPosts.value = entries
+        posts.value = entries.map { it.post }
+    }
+
     init {
         viewModelScope.launch { td.errors.collect { message.value = it } }
+
         viewModelScope.launch {
             td.auth.collect { state ->
                 if (state is AuthStep.Ready) {
@@ -53,25 +64,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+
         viewModelScope.launch {
             td.messageUpdates.collect { message ->
                 val current = screen.value as? Screen.Posts
                 if (current?.chat?.id == message.chatId) {
-                    td.mapMessage(message.chatId, message)?.let { incoming ->
-                        posts.value = (listOf(incoming) + posts.value.filterNot { it.messageId == incoming.messageId })
-                            .sortedByDescending { it.messageId }
+                    td.mapFeedMessage(message.chatId, message)?.let { incoming ->
+                        setFeedPosts(mergeFeedEntries(feedPosts.value + incoming))
                     }
                 }
             }
         }
+
         viewModelScope.launch {
             td.deletedMessages.collect { deleted ->
                 val current = screen.value as? Screen.Posts
                 if (current?.chat?.id == deleted.chatId) {
-                    posts.value = posts.value.filterNot { it.messageId in deleted.ids }
+                    setFeedPosts(feedPosts.value.mapNotNull { entry ->
+                        val remainingIds = entry.sourceMessageIds - deleted.ids
+                        if (remainingIds.isEmpty()) null
+                        else entry.copy(
+                            sourceMessageIds = remainingIds,
+                            mediaItems = entry.mediaItems.filterNot { it.messageId in deleted.ids }
+                        )
+                    })
                 }
             }
         }
+
         viewModelScope.launch {
             td.folders.collect { updated ->
                 if (screen.value == Screen.Chats && selectedFolder.value != null &&
@@ -87,6 +107,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (apiId > 0 && apiHash.isNotBlank()) {
             secrets.apiId = apiId
             secrets.apiHash = apiHash
+        }
+        if (secrets.apiId > 0 && secrets.apiHash.isNotBlank()) {
             td.start()
         } else {
             td.needKeys()
@@ -120,23 +142,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (selectedFolder.value?.id == folder?.id) return
         selectedFolder.value = folder
         screen.value = Screen.Chats
+        setFeedPosts(emptyList())
         refreshChats(folder)
     }
 
     fun openChat(chat: ChatItem) {
         screen.value = Screen.Posts(chat)
-        posts.value = emptyList()
+        setFeedPosts(emptyList())
         postSearch.value = ""
         loadedAllPosts = false
         viewModelScope.launch {
             busy.value = true
             try {
                 td.openChat(chat.id)
-                val firstPage = td.loadPosts(chat.id, fromMessageId = 0L, limit = 50)
-                posts.value = firstPage
-                loadedAllPosts = firstPage.size < 50
+                val firstPage = td.loadFeedPage(chat.id, fromMessageId = 0L, limit = 50)
+                setFeedPosts(firstPage)
+                // TDLib deliberately may return fewer messages than requested. A short page
+                // is not proof that the history has ended; paging stops only on no new IDs.
+                loadedAllPosts = firstPage.isEmpty()
             } catch (error: Exception) {
-                message.value = error.message ?: "Не удалось загрузить публикации"
+                message.value = error.message ?: "Не удалось загрузить историю"
             } finally {
                 busy.value = false
             }
@@ -145,16 +170,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadMorePosts(chat: ChatItem) {
         if (loadingMorePosts.value || busy.value || loadedAllPosts || postSearch.value.isNotBlank()) return
-        val oldestId = posts.value.minOfOrNull { it.messageId } ?: return
+        val oldestId = feedPosts.value
+            .flatMap { it.sourceMessageIds }
+            .minOrNull() ?: return
         loadingMorePosts.value = true
         viewModelScope.launch {
             try {
-                val older = td.loadPosts(chat.id, fromMessageId = oldestId, limit = 50)
-                val unique = older.filterNot { item -> posts.value.any { it.messageId == item.messageId } }
-                posts.value = (posts.value + unique).distinctBy { it.messageId }.sortedByDescending { it.messageId }
-                if (older.size < 50 || unique.isEmpty()) loadedAllPosts = true
+                val older = td.loadFeedPage(chat.id, fromMessageId = oldestId, limit = 50)
+                val knownIds = feedPosts.value.flatMap { it.sourceMessageIds }.toSet()
+                val hasNewMessages = older.any { entry -> entry.sourceMessageIds.any { it !in knownIds } }
+                if (!hasNewMessages) {
+                    loadedAllPosts = true
+                } else {
+                    setFeedPosts(mergeFeedEntries(feedPosts.value + older))
+                }
             } catch (error: Exception) {
-                message.value = error.message ?: "Не удалось загрузить более ранние публикации"
+                message.value = error.message ?: "Не удалось загрузить более ранние сообщения"
             } finally {
                 loadingMorePosts.value = false
             }
@@ -168,7 +199,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (query.isNotBlank()) delay(350)
             busy.value = true
             try {
-                posts.value = if (query.isBlank()) td.loadPosts(chat.id) else td.searchPosts(chat.id, query)
+                if (query.isBlank()) {
+                    loadedAllPosts = false
+                    val firstPage = td.loadFeedPage(chat.id, limit = 50)
+                    setFeedPosts(firstPage)
+                    loadedAllPosts = firstPage.isEmpty()
+                } else {
+                    setFeedPosts(td.searchFeedPage(chat.id, query, 50))
+                    loadedAllPosts = true
+                }
             } catch (error: Exception) {
                 if (error !is kotlinx.coroutines.CancellationException) {
                     message.value = error.message ?: "Не удалось выполнить поиск"
@@ -194,10 +233,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun back() {
         screen.value = when (val current = screen.value) {
-            is Screen.Play -> Screen.PostDetails(current.post, current.chat)
+            is Screen.Play -> Screen.Posts(current.chat)
             is Screen.PostDetails -> Screen.Posts(current.chat)
             is Screen.Posts -> {
                 td.closeChat(current.chat.id)
+                setFeedPosts(emptyList())
                 Screen.Chats
             }
             Screen.Settings -> Screen.Chats
@@ -208,7 +248,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun logout() {
         screen.value = Screen.Chats
         chats.value = emptyList()
-        posts.value = emptyList()
+        setFeedPosts(emptyList())
         td.logout()
     }
 }
