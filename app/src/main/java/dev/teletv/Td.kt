@@ -334,7 +334,8 @@ class Td(private val context: Context, private val secrets: Secrets) {
                 chatId, message.id,
                 content.text.text.lineSequence().firstOrNull().orEmpty().take(100).ifBlank { "Публикация" },
                 content.text.text, message.date, PostKind.TEXT,
-                previewFileId = content.linkPreview?.photo?.sizes?.maxByOrNull { it.width * it.height }?.photo?.id ?: 0
+                previewFileId = (content.linkPreview?.type as? TdApi.LinkPreviewTypePhoto)
+                    ?.photo?.sizes?.maxByOrNull { it.width * it.height }?.photo?.id ?: 0
             )
             is TdApi.MessageVideo -> {
                 val video = content.video
