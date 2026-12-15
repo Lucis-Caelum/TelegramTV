@@ -102,8 +102,16 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Move v0.2.0 tag to the tested desktop build
+        if: github.ref == 'refs/heads/desktop-rebuild/0.2.0' && steps.signing.outputs.enabled == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f v0.2.0 "$GITHUB_SHA"
+          git push --force origin refs/tags/v0.2.0
+
       - name: Publish TelegramTV v0.2.0
-        if: github.ref == 'refs/heads/release/0.2.0' && steps.signing.outputs.enabled == 'true'
+        if: github.ref == 'refs/heads/desktop-rebuild/0.2.0' && steps.signing.outputs.enabled == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v0.2.0
