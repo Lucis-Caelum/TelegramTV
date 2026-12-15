@@ -2,30 +2,25 @@ name: Build TelegramTV APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, "release/0.2.0"]
     paths:
       - "app/**"
       - "*.gradle.kts"
       - "gradle.properties"
       - ".github/workflows/build-apk.yml"
   workflow_dispatch:
-  workflow_run:
-    workflows: ["Unpack project archive"]
-    types: [completed]
-    branches: [main]
 
 permissions:
   contents: write
 
 jobs:
   build:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
-      - name: Check out latest main
+      - name: Check out selected branch
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.ref }}
 
       - name: Check Telegram API configuration
         env:
@@ -48,25 +43,77 @@ jobs:
         with:
           gradle-version: "8.7"
 
-      - name: Build debug APK
+      - name: Build debug APK for CI testing
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
         run: gradle :app:assembleDebug --no-daemon --stacktrace
 
-      - name: Upload APK artifact
+      - name: Upload CI debug artifact
         uses: actions/upload-artifact@v4
         with:
-          name: TelegramTV-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: TelegramTV-0.2.0-debug-CI-only
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Check persistent release signing key
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" && -n "$ANDROID_KEY_ALIAS" && -n "$ANDROID_KEY_PASSWORD" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Persistent signing key is not configured. Release APK will not be published."
+          fi
+
+      - name: Restore persistent release keystore
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/telegramtv-release.jks"
+          chmod 600 "$RUNNER_TEMP/telegramtv-release.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/telegramtv-release.jks" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          gradle :app:assembleRelease --no-daemon --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/telegramtv-0.2.0.apk
+
+      - name: Upload signed release artifact
+        if: steps.signing.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: TelegramTV-0.2.0-signed-release
+          path: app/build/outputs/apk/release/telegramtv-0.2.0.apk
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish direct APK download
+      - name: Publish TelegramTV v0.2.0
+        if: github.ref == 'refs/heads/release/0.2.0' && steps.signing.outputs.enabled == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.1.0
-          name: TelegramTV v0.1.0
-          files: app/build/outputs/apk/debug/app-debug.apk
+          tag_name: v0.2.0
+          name: TelegramTV v0.2.0
+          body: |
+            TelegramTV 0.2.0
+
+            - Reworked Android TV navigation and focus behavior.
+            - Improved chat cards, channel feed, pagination and message metadata.
+            - Added app icon, startup splash and persistent release signing.
+          files: app/build/outputs/apk/release/telegramtv-0.2.0.apk
           fail_on_unmatched_files: true
           make_latest: true
