@@ -101,7 +101,7 @@ class Td(private val context: Context, private val secrets: Secrets) {
             is TdApi.UpdateAuthorizationState -> handleAuth(update.authorizationState)
             is TdApi.UpdateChatFolders -> {
                 _folders.value = update.chatFolders.map {
-                    ChatFolderItem(it.id, it.name?.text?.text?.takeIf(String::isNotBlank) ?: "Папка")
+                    ChatFolderItem(it.id, it.title.takeIf(String::isNotBlank) ?: "Папка")
                 }
             }
             is TdApi.UpdateFile -> {
