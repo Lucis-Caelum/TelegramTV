@@ -521,8 +521,8 @@ private fun PostsScreen(
         when {
             busy && posts.isEmpty() -> CenterMessage("Загружаем публикации…", palette)
             posts.isEmpty() -> CenterMessage(if (search.isBlank()) "В этом чате пока нет публикаций" else "По запросу ничего не найдено", palette)
-            else -> TvLazyVerticalGrid(
-                columns = TvGridCells.Fixed(3),
+            else -> LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
                 contentPadding = PaddingValues(bottom = 28.dp),
                 horizontalArrangement = Arrangement.spacedBy(22.dp),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
