@@ -16,105 +16,149 @@ import java.io.InterruptedIOException
 import kotlin.math.min
 
 /**
- * Источник данных для ExoPlayer поверх TDLib.
+ * Bounded, seekable stream from Telegram through TDLib.
  *
- * Как это работает: при открытии (и при каждой перемотке) просим TDLib качать файл с нужного
- * смещения до конца на максимальной скорости. Плеер читает уже скачанные куски через
- * ReadFilePart. Недостающее ждём короткими паузами. Благодаря этому видео стартует сразу,
- * а перемотка не требует скачивать файл целиком.
+ * TDLib stores downloaded bytes in its file cache. Each request is limited to a fixed window;
+ * reaching the window limit cancels that range automatically. When the player closes, the
+ * outstanding transfer is cancelled and the temporary TDLib cache entry is evicted unless
+ * the user separately requested an offline download.
+ *
+ * This is not a diskless HTTP stream: TDLib's ReadFilePart reads from its local file cache.
+ * The application keeps only a bounded working window and removes stream-only files afterwards.
  */
-class TdDataSource(private val td: Td) : BaseDataSource(true) {
+class TdDataSource(
+    private val td: Td,
+    private val displayName: String
+) : BaseDataSource(true) {
+
+    private companion object {
+        const val STREAM_WINDOW_BYTES = 16L * 1024L * 1024L
+        const val READ_CHUNK_BYTES = 256L * 1024L
+        const val WAIT_TIMEOUT_MS = 120_000L
+        const val POLL_INTERVAL_MS = 40L
+    }
 
     private var uri: Uri? = null
     private var fileId = 0
     private var position = 0L
     private var fileSize = 0L
     private var remaining = 0L
+    private var windowEnd = 0L
     private var opened = false
+    private var streamRegistered = false
 
     override fun open(dataSpec: DataSpec): Long {
         uri = dataSpec.uri
         transferInitializing(dataSpec)
-        fileId = dataSpec.uri.lastPathSegment?.toIntOrNull() ?: throw IOException("Неверный адрес файла")
 
-        val info = td.requestBlocking(TdApi.GetFile(fileId))
-        fileSize = maxOf(info.size, info.expectedSize)
-        if (fileSize <= 0L) throw IOException("Неизвестен размер файла")
+        fileId = dataSpec.uri.lastPathSegment?.toIntOrNull()
+            ?: throw IOException("Неверный адрес файла")
 
-        position = dataSpec.position
-        if (position >= fileSize) {
-            throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+        try {
+            val info = td.requestBlocking(TdApi.GetFile(fileId))
+            fileSize = maxOf(info.size, info.expectedSize)
+            if (fileSize <= 0L) throw IOException("Неизвестен размер файла")
+
+            position = dataSpec.position.coerceAtLeast(0L)
+            if (position >= fileSize) {
+                throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+            }
+
+            val maxLen = fileSize - position
+            remaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                min(dataSpec.length, maxLen)
+            } else {
+                maxLen
+            }
+
+            td.beginVideoStream(fileId, displayName, fileSize)
+            streamRegistered = true
+
+            // Reuse a complete local copy only if it was explicitly saved by the user.
+            // Otherwise begin from the requested byte range.
+            val alreadyComplete = info.local?.isDownloadingCompleted == true
+            if (!alreadyComplete && !td.isExplicitDownload(fileId)) startWindow(position)
+
+            opened = true
+            transferStarted(dataSpec)
+            return remaining
+        } catch (error: Exception) {
+            if (streamRegistered) {
+                td.endVideoStream(fileId)
+                streamRegistered = false
+            }
+            throw if (error is IOException) error else IOException(error.message ?: "Не удалось открыть поток", error)
         }
-        val maxLen = fileSize - position
-        remaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) min(dataSpec.length, maxLen) else maxLen
-
-        startDownload(position)
-        opened = true
-        transferStarted(dataSpec)
-        return remaining
     }
 
-    private fun startDownload(from: Long) {
-        val id = fileId
-        td.requestBlocking(TdApi.DownloadFile().apply {
-            fileId = id
-            priority = 32
-            offset = from
-            limit = 0
-            synchronous = false
-        })
+    private fun startWindow(from: Long) {
+        if (from >= fileSize) return
+        val limit = min(STREAM_WINDOW_BYTES, fileSize - from)
+        td.requestStreamRange(fileId, from, limit)
+        windowEnd = from + limit
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (remaining <= 0L) return C.RESULT_END_OF_INPUT
 
-        val want = min(min(length.toLong(), remaining), 512L * 1024).toInt()
-        val n = waitForData(want)
+        val wanted = min(min(length.toLong(), remaining), READ_CHUNK_BYTES).toInt()
+        val readable = waitForReadableBytes(wanted)
 
-        val id = fileId
-        val from = position
         val part = td.requestBlocking(TdApi.ReadFilePart().apply {
-            fileId = id
-            this.offset = from
-            count = n.toLong()
+            fileId = this@TdDataSource.fileId
+            this.offset = position
+            count = readable.toLong()
         })
         val data = part.data
-        if (data.isEmpty()) throw IOException("TDLib вернул пустой кусок")
+        if (data.isEmpty()) throw IOException("Telegram пока не отдал данные для воспроизведения")
 
         System.arraycopy(data, 0, buffer, offset, data.size)
         position += data.size
         remaining -= data.size
         bytesTransferred(data.size)
+        td.reportStreamRead(fileId, data.size)
+        if (position >= windowEnd && remaining > 0L && !td.isExplicitDownload(fileId)) {
+            td.evictStreamWindow(fileId)
+            windowEnd = position
+        }
         return data.size
     }
 
-    /** Ждём, пока TDLib докачает данные с текущей позиции, и возвращаем, сколько можно читать. */
-    private fun waitForData(want: Int): Int {
-        val deadline = SystemClock.elapsedRealtime() + 90_000
-        var lastKick = 0L
+    private fun waitForReadableBytes(wanted: Int): Int {
+        val deadline = SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS
+
         while (true) {
             val local = td.requestBlocking(TdApi.GetFile(fileId)).local
-            val end = when {
-                local.isDownloadingCompleted -> fileSize
-                position >= local.downloadOffset &&
-                    position < local.downloadOffset + local.downloadedPrefixSize ->
-                    local.downloadOffset + local.downloadedPrefixSize
-                else -> 0L
-            }
-            if (end > position) return min(want.toLong(), end - position).toInt()
+                ?: throw IOException("TDLib не вернул состояние локального файла")
 
-            val now = SystemClock.elapsedRealtime()
-            if (!local.isDownloadingActive && now - lastKick > 1_000) {
-                startDownload(position)
-                lastKick = now
+            if (local.isDownloadingCompleted) {
+                val available = fileSize - position
+                if (available > 0L) return min(wanted.toLong(), available).toInt()
             }
-            if (now > deadline) throw IOException("Не удалось дождаться данных от Telegram")
+
+            val windowStart = local.downloadOffset
+            val windowEnd = windowStart + local.downloadedPrefixSize
+            if (position >= windowStart && position < windowEnd) {
+                return min(wanted.toLong(), windowEnd - position).toInt()
+            }
+
+            // Once the current bounded range is complete, request the next one at the exact
+            // byte position the decoder needs. Never use limit=0 for streaming.
+            if (!local.isDownloadingActive && !local.isDownloadingCompleted &&
+                !td.isExplicitDownload(fileId)) {
+                startWindow(position)
+            }
+
+            if (SystemClock.elapsedRealtime() >= deadline) {
+                throw IOException("Telegram не успел подготовить следующий фрагмент видео")
+            }
+
             try {
-                Thread.sleep(30)
-            } catch (e: InterruptedException) {
+                Thread.sleep(POLL_INTERVAL_MS)
+            } catch (error: InterruptedException) {
                 Thread.currentThread().interrupt()
-                throw InterruptedIOException()
+                throw InterruptedIOException("Ожидание потока прервано")
             }
         }
     }
@@ -127,7 +171,14 @@ class TdDataSource(private val td: Td) : BaseDataSource(true) {
             opened = false
             transferEnded()
         }
-        // Загрузку не отменяем: пусть TDLib качает дальше на диск, это ускоряет просмотр.
-        // Файл удаляется при выходе из плеера (Td.discard).
+        if (streamRegistered) {
+            streamRegistered = false
+            td.endVideoStream(fileId)
+        }
+        fileId = 0
+        position = 0L
+        fileSize = 0L
+        remaining = 0L
+        windowEnd = 0L
     }
 }

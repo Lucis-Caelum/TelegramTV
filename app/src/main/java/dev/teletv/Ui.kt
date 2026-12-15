@@ -149,6 +149,7 @@ fun App(vm: AppViewModel, palette: TvPalette) {
             AuthStep.Password -> AuthInput("Облачный пароль", "Пароль двухфакторной защиты", true, "Войти", palette) {
                 vm.td.submitPassword(it)
             }
+            is AuthStep.Qr -> CenterMessage("Подтверди вход по QR-коду на экране авторизации.", palette)
             AuthStep.Ready -> {
                 if (screen is Screen.Play) {
                     val current = screen as Screen.Play
@@ -388,7 +389,7 @@ private fun SideNavigation(
             NavItem("⇥", "Выйти из аккаунта", palette, selected = false, onClick = { vm.logout() })
         }
         item(key = "version") {
-            Text("TELEGRAM TV  ·  0.2.0", color = palette.muted, fontSize = 11.sp,
+            Text("TELEGRAM TV  ·  0.3.2", color = palette.muted, fontSize = 11.sp,
                 modifier = Modifier.padding(start = 9.dp, top = 12.dp))
         }
     }

@@ -42,6 +42,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val latestScrollRequest = MutableStateFlow<Long?>(null)
     val downloadedFiles = td.downloads
     private val currentChatJob = MutableStateFlow<Job?>(null)
+    private var chatPositionSyncJob: Job? = null
 
     val folders = td.folders
     val selectedFolder = MutableStateFlow<ChatFolderItem?>(null)
@@ -87,7 +88,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             lastMessageDate = message.date
                         )
                     } else chat
-                }.sortedWith(compareByDescending<ChatItem> { it.lastMessageDate }.thenBy { it.title.lowercase() })
+                }
 
                 val current = screen.value as? Screen.Posts
                 if (current?.chat?.id == message.chatId) {
@@ -99,6 +100,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (message.isOutgoing && current.chat.isPrivate) {
                         latestScrollRequest.value = message.id
                     }
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            td.chatPositionsChanged.collect {
+                chatPositionSyncJob?.cancel()
+                chatPositionSyncJob = viewModelScope.launch {
+                    // TDLib emits position updates in batches while loading; debounce them.
+                    delay(250)
+                    runCatching { td.loadChats(selectedFolder.value) }
+                        .onSuccess { chats.value = it }
+                        .onFailure { error ->
+                            if (error !is kotlinx.coroutines.CancellationException) {
+                                message.value = error.message ?: "Не удалось обновить порядок чатов"
+                            }
+                        }
                 }
             }
         }
@@ -150,13 +168,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun refreshChats(folder: ChatFolderItem? = selectedFolder.value) {
+    fun refreshChats(folder: ChatFolderItem? = selectedFolder.value, clearSearch: Boolean = true) {
         viewModelScope.launch {
             busy.value = true
             try {
                 chats.value = td.loadChats(folder)
                 selectedFolder.value = folder
-                globalSearch.value = ""
+                if (clearSearch) globalSearch.value = ""
             } catch (error: Exception) {
                 message.value = error.message ?: "Не удалось загрузить чаты"
             } finally {
@@ -276,10 +294,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 chats.value = chats.value.map { item ->
                     if (item.id == chat.id) item.copy(
-                        subtitle = text.replace('\n', ' ').take(100),
+                        subtitle = text.replace('\\n', ' ').take(100),
                         lastMessageDate = sent.date
                     ) else item
-                }.sortedWith(compareByDescending<ChatItem> { it.lastMessageDate }.thenBy { it.title.lowercase() })
+                }
                 if (chat.isPrivate) latestScrollRequest.value = sent.id
                 onSent()
             } catch (error: Exception) {

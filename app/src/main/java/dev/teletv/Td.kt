@@ -2,6 +2,8 @@ package dev.teletv
 
 import android.content.Context
 import android.os.Build
+import android.os.StatFs
+import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,6 +25,7 @@ sealed interface AuthStep {
     data object Phone : AuthStep
     data object Code : AuthStep
     data object Password : AuthStep
+    data class Qr(val link: String) : AuthStep
     data object Ready : AuthStep
     data class Unsupported(val state: String) : AuthStep
 }
@@ -39,6 +42,8 @@ data class ChatItem(
     val isPrivate: Boolean = false,
     val isChannel: Boolean = false,
     val canSendMessages: Boolean = true,
+    val positionOrder: Long = 0L,
+    val isPinned: Boolean = false,
 )
 
 data class DownloadedFileItem(
@@ -49,6 +54,8 @@ data class DownloadedFileItem(
     val localPath: String = "",
     val isComplete: Boolean = false,
     val isDownloading: Boolean = false,
+    val isStreaming: Boolean = false,
+    val speedBytesPerSecond: Long = 0L,
 )
 
 enum class PostKind { VIDEO, PHOTO, TEXT, AUDIO, STICKER, FILE, OTHER }
@@ -77,6 +84,7 @@ data class PostItem(
 )
 
 data class DeletedMessages(val chatId: Long, val ids: Set<Long>)
+data class StorageInfo(val totalBytes: Long, val availableBytes: Long)
 
 data class AccountInfo(
     val name: String,
@@ -91,6 +99,8 @@ class Td(private val context: Context, private val secrets: Secrets) {
 
     @Volatile
     private var client: Client? = null
+    private val clientLifecycleLock = Any()
+    private var clientCreating = false
 
     private val _auth = MutableStateFlow<AuthStep>(AuthStep.Loading)
     val auth: StateFlow<AuthStep> = _auth
@@ -98,6 +108,7 @@ class Td(private val context: Context, private val secrets: Secrets) {
     val errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messageUpdates = MutableSharedFlow<TdApi.Message>(extraBufferCapacity = 128)
     val deletedMessages = MutableSharedFlow<DeletedMessages>(extraBufferCapacity = 32)
+    val chatPositionsChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
 
     private val _authStatus = MutableStateFlow<String?>(null)
     val authStatus: StateFlow<String?> = _authStatus
@@ -110,6 +121,10 @@ class Td(private val context: Context, private val secrets: Secrets) {
     private val _downloads = MutableStateFlow<Map<Int, DownloadedFileItem>>(emptyMap())
     val downloads: StateFlow<Map<Int, DownloadedFileItem>> = _downloads
     private val trackedDownloadNames = ConcurrentHashMap<Int, String>()
+    private val explicitDownloadIds = ConcurrentHashMap.newKeySet<Int>()
+    private val streamingFileIds = ConcurrentHashMap.newKeySet<Int>()
+    private val lastDownloadSamples = ConcurrentHashMap<Int, Pair<Long, Long>>()
+    private val streamReadBytes = ConcurrentHashMap<Int, Long>()
     private val requestedPreviewIds = ConcurrentHashMap.newKeySet<Int>()
     @Volatile private var currentUserId: Long = 0L
 
@@ -121,10 +136,20 @@ class Td(private val context: Context, private val secrets: Secrets) {
     }
 
     fun start() {
-        if (client != null) return
-        _auth.value = AuthStep.Loading
-        Client.execute(TdApi.SetLogVerbosityLevel(1))
-        client = Client.create(Client.ResultHandler { onUpdate(it) }, null, null)
+        synchronized(clientLifecycleLock) {
+            if (client != null || clientCreating) return
+            clientCreating = true
+            _auth.value = AuthStep.Loading
+            try {
+                Client.execute(TdApi.SetLogVerbosityLevel(1))
+                client = Client.create(Client.ResultHandler { onUpdate(it) }, null, null)
+            } catch (error: Exception) {
+                _auth.value = AuthStep.NeedApiKeys
+                errors.tryEmit("Не удалось запустить TDLib: ${error.message ?: error.javaClass.simpleName}")
+            } finally {
+                clientCreating = false
+            }
+        }
     }
 
     private fun onUpdate(update: TdApi.Object) {
@@ -137,6 +162,8 @@ class Td(private val context: Context, private val secrets: Secrets) {
                     }
             }
             is TdApi.UpdateNewMessage -> messageUpdates.tryEmit(update.message)
+            is TdApi.UpdateChatPosition -> chatPositionsChanged.tryEmit(Unit)
+            is TdApi.UpdateChatLastMessage -> chatPositionsChanged.tryEmit(Unit)
             is TdApi.UpdateMessageContent -> Unit
             is TdApi.UpdateDeleteMessages -> deletedMessages.tryEmit(
                 DeletedMessages(update.chatId, update.messageIds.toSet())
@@ -150,16 +177,27 @@ class Td(private val context: Context, private val secrets: Secrets) {
                 }
                 val trackedName = trackedDownloadNames[file.id]
                 if (trackedName != null && local != null) {
+                    val now = SystemClock.elapsedRealtime()
+                    val currentBytes = local.downloadedSize
+                    val previous = lastDownloadSamples.put(file.id, now to currentBytes)
+                    val speed = if (previous != null && now > previous.first && currentBytes >= previous.second) {
+                        ((currentBytes - previous.second) * 1000L / (now - previous.first)).coerceAtLeast(0L)
+                    } else 0L
+                    val visibleBytes = if (file.id in streamingFileIds && file.id !in explicitDownloadIds) {
+                        streamReadBytes[file.id] ?: 0L
+                    } else currentBytes
                     _downloads.value = _downloads.value + (file.id to DownloadedFileItem(
                         fileId = file.id,
                         name = trackedName,
-                        downloadedBytes = if (local.isDownloadingCompleted) maxOf(file.size, file.expectedSize)
-                            else local.downloadedPrefixSize,
+                        downloadedBytes = visibleBytes,
                         totalBytes = maxOf(file.size, file.expectedSize),
                         localPath = local.path,
                         isComplete = local.isDownloadingCompleted && local.path.isNotBlank(),
-                        isDownloading = local.isDownloadingActive
+                        isDownloading = local.isDownloadingActive,
+                        isStreaming = file.id in streamingFileIds,
+                        speedBytesPerSecond = speed
                     ))
+                    if (local.isDownloadingCompleted) lastDownloadSamples.remove(file.id)
                 }
             }
         }
@@ -243,18 +281,19 @@ class Td(private val context: Context, private val secrets: Secrets) {
                     systemLanguageCode = Locale.getDefault().language
                     deviceModel = "Android TV"
                     systemVersion = Build.VERSION.RELEASE
-                    applicationVersion = "0.3.0"
+                    applicationVersion = "0.3.2"
                 }
                 send(parameters)
             }
             is TdApi.AuthorizationStateWaitPhoneNumber -> setAuthStep(AuthStep.Phone)
             is TdApi.AuthorizationStateWaitCode -> setAuthStep(AuthStep.Code)
             is TdApi.AuthorizationStateWaitPassword -> setAuthStep(AuthStep.Password)
+            is TdApi.AuthorizationStateWaitOtherDeviceConfirmation -> _auth.value = AuthStep.Qr(state.link)
             is TdApi.AuthorizationStateReady -> setAuthStep(AuthStep.Ready)
             is TdApi.AuthorizationStateLoggingOut,
             is TdApi.AuthorizationStateClosing -> setAuthStep(AuthStep.Loading)
             is TdApi.AuthorizationStateClosed -> {
-                client = null
+                synchronized(clientLifecycleLock) { client = null }
                 if (secrets.apiId == 0) _auth.value = AuthStep.NeedApiKeys else start()
             }
             else -> setAuthStep(AuthStep.Unsupported(state.javaClass.simpleName))
@@ -298,6 +337,9 @@ class Td(private val context: Context, private val secrets: Secrets) {
     fun submitPhone(phone: String) = sendAuth(AuthStep.Phone, TdApi.SetAuthenticationPhoneNumber(phone.trim(), null))
     fun submitCode(code: String) = sendAuth(AuthStep.Code, TdApi.CheckAuthenticationCode(code.trim()))
     fun submitPassword(password: String) = sendAuth(AuthStep.Password, TdApi.CheckAuthenticationPassword(password))
+    fun requestQrAuthentication() {
+        send(TdApi.RequestQrCodeAuthentication(longArrayOf()))
+    }
     fun logout() = send(TdApi.LogOut())
 
     fun resetKeys() {
@@ -319,12 +361,21 @@ class Td(private val context: Context, private val secrets: Secrets) {
 
     suspend fun loadChats(folder: ChatFolderItem? = null): List<ChatItem> {
         val list: TdApi.ChatList = folder?.id?.let { TdApi.ChatListFolder(it) } ?: TdApi.ChatListMain()
-        try {
-            request(TdApi.LoadChats(list, 100))
-        } catch (error: TdException) {
-            if (error.code != 404) throw error
+
+        // Load every available page. TDLib may return fewer than the requested limit;
+        // 404 is the signal that the list is fully loaded.
+        var rounds = 0
+        while (rounds < 100) {
+            try {
+                request(TdApi.LoadChats(list, 100))
+                rounds++
+            } catch (error: TdException) {
+                if (error.code == 404) break
+                throw error
+            }
         }
-        val ids = request(TdApi.GetChats(list, 100)).chatIds
+
+        val ids = request(TdApi.GetChats(list, 1000)).chatIds
         if (currentUserId <= 0L) currentUserId = request(TdApi.GetMe()).id
         val result = ArrayList<ChatItem>(ids.size)
         for (id in ids) {
@@ -333,6 +384,14 @@ class Td(private val context: Context, private val secrets: Secrets) {
             val preview = previewText(chat.lastMessage)
             val isPrivate = chat.type is TdApi.ChatTypePrivate
             val isChannel = (chat.type as? TdApi.ChatTypeSupergroup)?.isChannel == true
+            val position = chat.positions.firstOrNull { item ->
+                when (val itemList = item.list) {
+                    is TdApi.ChatListMain -> list is TdApi.ChatListMain
+                    is TdApi.ChatListFolder -> list is TdApi.ChatListFolder &&
+                        itemList.chatFolderId == (list as TdApi.ChatListFolder).chatFolderId
+                    else -> false
+                }
+            } ?: chat.positions.firstOrNull()
             val canSend = when {
                 isPrivate -> true
                 isChannel -> runCatching {
@@ -356,11 +415,14 @@ class Td(private val context: Context, private val secrets: Secrets) {
                 lastMessageDate = chat.lastMessage?.date ?: 0,
                 isPrivate = isPrivate,
                 isChannel = isChannel,
-                canSendMessages = canSend
+                canSendMessages = canSend,
+                positionOrder = position?.order ?: 0L,
+                isPinned = position?.isPinned == true
             )
         }
+        // Telegram owns the ordering. Do not substitute last-message timestamps.
         return result.sortedWith(
-            compareByDescending<ChatItem> { it.lastMessageDate }.thenBy { it.title.lowercase(Locale.ROOT) }
+            compareByDescending<ChatItem> { it.positionOrder }.thenByDescending { it.id }
         )
     }
 
@@ -598,7 +660,7 @@ class Td(private val context: Context, private val secrets: Secrets) {
             this.fileId = fileId
             priority = 1
             offset = 0
-            limit = 0
+            limit = 2L * 1024L * 1024L
             synchronous = false
         }) { result ->
             if (result is TdApi.Error) requestedPreviewIds.remove(fileId)
@@ -626,8 +688,76 @@ class Td(private val context: Context, private val secrets: Secrets) {
         })
     }
 
+    fun beginVideoStream(fileId: Int, displayName: String, totalBytes: Long) {
+        if (fileId <= 0) return
+        streamingFileIds.add(fileId)
+        streamReadBytes.putIfAbsent(fileId, 0L)
+        trackedDownloadNames.putIfAbsent(fileId, displayName.ifBlank { "Видео $fileId" })
+        val existing = _downloads.value[fileId]
+        _downloads.value = _downloads.value + (fileId to (existing?.copy(
+            totalBytes = maxOf(totalBytes, existing.totalBytes),
+            isStreaming = true
+        ) ?: DownloadedFileItem(
+            fileId = fileId,
+            name = trackedDownloadNames[fileId] ?: "Видео $fileId",
+            downloadedBytes = 0L,
+            totalBytes = totalBytes,
+            isStreaming = true
+        )))
+    }
+
+    fun isExplicitDownload(fileId: Int): Boolean = fileId in explicitDownloadIds
+
+    /** Counts bytes consumed by the player, not the current temporary cache size. */
+    fun reportStreamRead(fileId: Int, count: Int) {
+        if (count <= 0 || fileId !in streamingFileIds || fileId in explicitDownloadIds) return
+        val total = streamReadBytes.merge(fileId, count.toLong()) { old, added -> old + added } ?: count.toLong()
+        _downloads.value[fileId]?.let { item ->
+            _downloads.value = _downloads.value + (fileId to item.copy(downloadedBytes = total))
+        }
+    }
+
+    /**
+     * Evicts a fully consumed stream range. A later read starts a new bounded range at its
+     * requested offset, so a long video doesn't leave every earlier range in app storage.
+     */
+    fun evictStreamWindow(fileId: Int) {
+        if (fileId <= 0 || fileId in explicitDownloadIds) return
+        runCatching { requestBlocking(TdApi.CancelDownloadFile(fileId, false)) }
+        runCatching { requestBlocking(TdApi.DeleteFile(fileId)) }
+            .onFailure { errors.tryEmit("Не удалось освободить временный кэш видео: ${it.message ?: "ошибка TDLib"}") }
+        _filePaths.value = _filePaths.value - fileId
+    }
+
+    fun requestStreamRange(fileId: Int, offset: Long, limit: Long) {
+        if (fileId <= 0 || limit <= 0L) return
+        requestBlocking(TdApi.DownloadFile().apply {
+            this.fileId = fileId
+            priority = 32
+            this.offset = offset
+            this.limit = limit
+            synchronous = false
+        })
+    }
+
+    fun endVideoStream(fileId: Int) {
+        streamingFileIds.remove(fileId)
+        if (fileId in explicitDownloadIds) {
+            _downloads.value[fileId]?.let { _downloads.value = _downloads.value + (fileId to it.copy(isStreaming = false)) }
+            return
+        }
+        // Stop the range transfer and evict its temporary cache from TDLib's files directory.
+        evictStreamWindow(fileId)
+        trackedDownloadNames.remove(fileId)
+        lastDownloadSamples.remove(fileId)
+        streamReadBytes.remove(fileId)
+        _downloads.value = _downloads.value - fileId
+        _filePaths.value = _filePaths.value - fileId
+    }
+
     fun requestFullDownload(fileId: Int, displayName: String) {
         if (fileId <= 0) return
+        explicitDownloadIds.add(fileId)
         trackedDownloadNames[fileId] = displayName.ifBlank { "Файл $fileId" }
         val existingPath = _filePaths.value[fileId].orEmpty()
         if (existingPath.isNotBlank()) {
@@ -638,6 +768,10 @@ class Td(private val context: Context, private val secrets: Secrets) {
             ))
             return
         }
+        _downloads.value = _downloads.value + (fileId to DownloadedFileItem(
+            fileId = fileId, name = trackedDownloadNames[fileId]!!,
+            downloadedBytes = 0L, totalBytes = 0L, isDownloading = true
+        ))
         send(TdApi.DownloadFile().apply {
             this.fileId = fileId
             priority = 32
@@ -647,10 +781,34 @@ class Td(private val context: Context, private val secrets: Secrets) {
         })
     }
 
+    fun storageInfo(): StorageInfo {
+        val directory = File(context.getExternalFilesDir(null) ?: context.cacheDir, "td_files")
+        directory.mkdirs()
+        val stat = StatFs(directory.absolutePath)
+        return StorageInfo(
+            totalBytes = stat.totalBytes,
+            availableBytes = stat.availableBytes
+        )
+    }
+
+    private fun cancelAndDeleteFile(fileId: Int) {
+        val current = client ?: return
+        current.send(TdApi.CancelDownloadFile(fileId, false)) {
+            // Cancellation can report an error if the range already finished; deleting the
+            // completed cache is still required, so issue DeleteFile in either case.
+            current.send(TdApi.DeleteFile(fileId)) { result ->
+                if (result is TdApi.Error) errors.tryEmit("Не удалось удалить локальный файл: ${result.message}")
+            }
+        }
+    }
+
     fun deleteDownloadedFile(fileId: Int) {
-        send(TdApi.CancelDownloadFile(fileId, false))
-        send(TdApi.DeleteFile(fileId))
+        explicitDownloadIds.remove(fileId)
+        streamingFileIds.remove(fileId)
+        cancelAndDeleteFile(fileId)
         trackedDownloadNames.remove(fileId)
+        lastDownloadSamples.remove(fileId)
+        streamReadBytes.remove(fileId)
         _downloads.value = _downloads.value - fileId
         _filePaths.value = _filePaths.value - fileId
     }

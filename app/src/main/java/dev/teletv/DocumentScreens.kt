@@ -53,6 +53,7 @@ import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.util.Locale
@@ -76,7 +77,8 @@ fun MediaGalleryScreen(
     val downloads by vm.downloadedFiles.collectAsState()
 
     LaunchedEffect(media?.mediaFileId) {
-        media?.takeIf { it.mediaFileId > 0 }?.let {
+        media?.takeIf { it.mediaFileId > 0 && it.kind != PostKind.VIDEO && it.kind != PostKind.AUDIO }?.let {
+            // Opening a video must stream it; only photos/stickers use a full local copy in the gallery.
             vm.downloadForOffline(it)
         }
     }
@@ -212,8 +214,8 @@ fun DocumentViewerScreen(
     val paths by vm.td.filePaths.collectAsState()
     val downloads by vm.downloadedFiles.collectAsState()
     val path = paths[post.mediaFileId]
-    val fileName = post.fileName.ifBlank { post.title.ifBlank { "Файл" } }
     val extension = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    val fileName = post.fileName.ifBlank { post.title.ifBlank { "Файл" } }
     var textContent by remember(post.mediaFileId) { mutableStateOf<String?>(null) }
     var loadError by remember(post.mediaFileId) { mutableStateOf<String?>(null) }
     var pdfPage by remember(post.mediaFileId) { mutableIntStateOf(0) }
@@ -474,20 +476,37 @@ fun DownloadsScreen(
     onBack: () -> Unit
 ) {
     val files by vm.downloadedFiles.collectAsState()
+    var storage by remember { mutableStateOf(vm.td.storageInfo()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000)
+            storage = vm.td.storageInfo()
+        }
+    }
     val sorted = files.values.sortedWith(
-        compareByDescending<DownloadedFileItem> { it.isComplete }.thenBy { it.name.lowercase(Locale.ROOT) }
+        compareByDescending<DownloadedFileItem> { it.isStreaming || it.isDownloading }
+            .thenByDescending { it.isComplete }
+            .thenBy { it.name.lowercase(Locale.ROOT) }
     )
     Column(Modifier.fillMaxSize().padding(horizontal = 44.dp, vertical = 25.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             FocusPanel("‹  Назад", palette, Modifier.width(160.dp), onClick = onBack)
-            Text("Загрузки", color = palette.text, fontSize = 30.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f).padding(start = 18.dp))
+            Column(Modifier.weight(1f).padding(start = 18.dp)) {
+                Text("Загрузки", color = palette.text, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Свободно ${formatSize(storage.availableBytes)} из ${formatSize(storage.totalBytes)}",
+                    color = palette.muted,
+                    fontSize = 13.sp
+                )
+            }
             FocusPanel("Очистить завершённые", palette, Modifier.width(230.dp), onClick = { vm.clearDownloads() })
         }
         if (sorted.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Пока нет загруженных файлов. Полноразмерные фото и документы появятся здесь после открытия.",
-                    color = palette.muted, fontSize = 18.sp)
+                Text(
+                    "Активных потоков и сохранённых файлов пока нет.",
+                    color = palette.muted, fontSize = 18.sp
+                )
             }
         } else {
             LazyColumn(
@@ -497,27 +516,54 @@ fun DownloadsScreen(
             ) {
                 items(sorted, key = { it.fileId }) { file ->
                     var focused by remember(file.fileId) { mutableStateOf(false) }
-                    Row(
+                    val percent = if (file.totalBytes > 0L) {
+                        (file.downloadedBytes * 100L / file.totalBytes).coerceIn(0L, 100L)
+                    } else 0L
+                    val speed = if (file.speedBytesPerSecond > 0L) "${formatSize(file.speedBytesPerSecond)}/с" else "—"
+                    Column(
                         Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (focused) palette.cardFocused else palette.card)
                             .border(if (focused) 2.dp else 1.dp, if (focused) palette.accent else palette.border.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(14.dp)
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(file.name, color = palette.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(file.name, color = palette.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    when {
+                                        file.isStreaming -> "Потоковое воспроизведение · ${formatSize(file.downloadedBytes)} буфера · $speed"
+                                        file.isComplete -> "Сохранён · ${formatSize(file.totalBytes)}"
+                                        file.isDownloading -> "Загрузка · $percent% · $speed"
+                                        else -> "Ожидает загрузки"
+                                    },
+                                    color = palette.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
+                            FocusPanel(
                                 when {
-                                    file.isComplete -> "Загружен · ${formatSize(file.totalBytes)}"
-                                    file.isDownloading && file.totalBytes > 0 -> "Загрузка · ${(file.downloadedBytes * 100 / file.totalBytes).coerceIn(0, 100)}%"
-                                    else -> "Ожидает загрузки"
+                                    file.isStreaming -> "Остановить поток"
+                                    file.isDownloading -> "Отменить"
+                                    else -> "Удалить"
                                 },
-                                color = palette.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp)
+                                palette,
+                                Modifier.width(155.dp),
+                                onClick = { vm.removeDownloadedFile(file.fileId) }
                             )
                         }
-                        FocusPanel("Удалить", palette, Modifier.width(130.dp), onClick = { vm.removeDownloadedFile(file.fileId) })
+                        if (file.totalBytes > 0L && (file.isDownloading || file.isStreaming)) {
+                            Box(
+                                Modifier.fillMaxWidth().padding(top = 10.dp)
+                                    .height(5.dp).clip(RoundedCornerShape(4.dp))
+                                    .background(palette.border.copy(alpha = 0.45f))
+                            ) {
+                                Box(
+                                    Modifier.fillMaxWidth(percent / 100f).height(5.dp)
+                                        .background(palette.accent)
+                                )
+                            }
+                        }
                     }
                 }
             }

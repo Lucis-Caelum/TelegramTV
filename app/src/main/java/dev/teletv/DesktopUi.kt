@@ -9,6 +9,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -36,6 +37,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.window.Dialog
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.lazy.items as lazyItems
+import com.google.i18n.phonenumbers.PhoneNumberUtil
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import android.graphics.Bitmap
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -51,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -97,26 +112,33 @@ fun DesktopApp(vm: AppViewModel, palette: TvPalette) {
                 "В этой сборке не настроено подключение к Telegram.",
                 palette
             )
-            AuthStep.Phone -> DesktopAuthInput(
-                "Вход в Telegram",
-                "Номер телефона, например +79991234567",
-                false,
-                "Далее",
-                palette
-            ) { vm.td.submitPhone(it) }
+            AuthStep.Phone -> DesktopPhoneLogin(
+                palette = palette,
+                qrLink = null,
+                onSubmitPhone = { vm.td.submitPhone(it) },
+                onRequestQr = { vm.td.requestQrAuthentication() }
+            )
+            is AuthStep.Qr -> DesktopPhoneLogin(
+                palette = palette,
+                qrLink = state.link,
+                onSubmitPhone = { vm.td.submitPhone(it) },
+                onRequestQr = { vm.td.requestQrAuthentication() }
+            )
             AuthStep.Code -> DesktopAuthInput(
                 "Код подтверждения",
                 "Код из Telegram или SMS",
                 false,
                 "Подтвердить",
-                palette
+                palette,
+                keyboardType = KeyboardType.NumberPassword
             ) { vm.td.submitCode(it) }
             AuthStep.Password -> DesktopAuthInput(
                 "Облачный пароль",
                 "Пароль двухфакторной защиты",
                 true,
                 "Войти",
-                palette
+                palette,
+                keyboardType = KeyboardType.Password
             ) { vm.td.submitPassword(it) }
             AuthStep.Ready -> when (val current = screen) {
                 Screen.Chats -> DesktopShell(vm, null, palette)
@@ -151,6 +173,259 @@ fun DesktopApp(vm: AppViewModel, palette: TvPalette) {
         }
     }
 }
+
+private data class CallingCountry(
+    val region: String,
+    val name: String,
+    val callingCode: Int,
+    val flag: String
+) {
+    val dialCode: String get() = "+$callingCode"
+}
+
+private fun flagEmoji(region: String): String {
+    val out = StringBuilder()
+    region.uppercase(Locale.ROOT).forEach { ch ->
+        out.appendCodePoint(0x1F1E6 + (ch.code - 'A'.code))
+    }
+    return out.toString()
+}
+
+private fun callingCountries(): List<CallingCountry> {
+    val util = PhoneNumberUtil.getInstance()
+    return util.supportedRegions.mapNotNull { region ->
+        val code = util.getCountryCodeForRegion(region)
+        if (code <= 0) return@mapNotNull null
+        val nativeLocale = Locale.getAvailableLocales()
+            .firstOrNull { it.country.equals(region, ignoreCase = true) && it.language.isNotBlank() }
+            ?: Locale("", region)
+        val name = Locale("", region).getDisplayCountry(nativeLocale).ifBlank { region }
+        CallingCountry(region, name, code, flagEmoji(region))
+    }.distinctBy { it.region }.sortedBy { it.name.lowercase(Locale.getDefault()) }
+}
+
+@Composable
+private fun DesktopPhoneLogin(
+    palette: TvPalette,
+    qrLink: String?,
+    onSubmitPhone: (String) -> Unit,
+    onRequestQr: () -> Unit
+) {
+    val countries = remember { callingCountries() }
+    val defaultRegion = remember {
+        val localeRegion = Locale.getDefault().country.uppercase(Locale.ROOT)
+        countries.firstOrNull { it.region == localeRegion }
+            ?: countries.firstOrNull { it.region == "RU" }
+            ?: countries.first()
+    }
+    var selectedCountry by remember { mutableStateOf(defaultRegion) }
+    var phoneDigits by remember { mutableStateOf("") }
+    var countryPickerOpen by remember { mutableStateOf(false) }
+    val phoneFocus = remember { FocusRequester() }
+
+    LaunchedEffect(qrLink) {
+        if (qrLink == null) {
+            delay(180)
+            runCatching { phoneFocus.requestFocus() }
+        }
+    }
+
+    Row(
+        Modifier.fillMaxSize().padding(horizontal = 54.dp, vertical = 34.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            Modifier.weight(1f).fillMaxHeight().padding(end = 34.dp),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text("Вход в Telegram", color = palette.text, fontSize = 36.sp, fontWeight = FontWeight.Bold)
+            Text(
+                if (qrLink == null) "Введи номер телефона, чтобы подключить аккаунт"
+                else "Ожидаем подтверждение на телефоне. После сканирования вход завершится автоматически.",
+                color = palette.muted,
+                fontSize = 17.sp,
+                lineHeight = 24.sp,
+                modifier = Modifier.padding(top = 12.dp, bottom = 25.dp)
+            )
+
+            if (qrLink == null) {
+                Row(
+                    Modifier.fillMaxWidth().height(64.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.panel)
+                        .border(1.dp, palette.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FocusPanel(
+                        "${selectedCountry.flag} ${selectedCountry.dialCode} ▾",
+                        palette,
+                        Modifier.width(150.dp)
+                    ) { countryPickerOpen = true }
+                    BasicTextField(
+                        value = phoneDigits,
+                        onValueChange = { raw ->
+                            phoneDigits = raw.filterIndexed { index, ch ->
+                                ch.isDigit() || (ch == '+' && index == 0) || ch == ' ' || ch == '-' || ch == '(' || ch == ')'
+                            }
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done),
+                        textStyle = TextStyle(color = palette.text, fontSize = 24.sp),
+                        modifier = Modifier.weight(1f).padding(start = 16.dp).focusRequester(phoneFocus),
+                        decorationBox = { inner ->
+                            Box {
+                                if (phoneDigits.isBlank()) Text("Номер телефона", color = palette.muted, fontSize = 21.sp)
+                                inner()
+                            }
+                        }
+                    )
+                }
+                Spacer(Modifier.height(18.dp))
+                FocusPanel("Продолжить", palette, Modifier.width(250.dp)) {
+                    val raw = phoneDigits.trim().replace(Regex("[^+0-9]"), "")
+                    val fullNumber = if (raw.startsWith("+")) raw else selectedCountry.dialCode + raw
+                    if (fullNumber.count(Char::isDigit) >= 5) onSubmitPhone(fullNumber)
+                }
+                Text(
+                    "Код подтверждения придёт в Telegram или по SMS. При включённой двухэтапной защите потребуется облачный пароль.",
+                    color = palette.muted,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    modifier = Modifier.padding(top = 19.dp)
+                )
+            } else {
+                Text(
+                    "Открой Telegram на уже авторизованном устройстве и подтверди вход.",
+                    color = palette.text,
+                    fontSize = 18.sp,
+                    lineHeight = 25.sp
+                )
+            }
+        }
+
+        Column(
+            Modifier.width(440.dp).fillMaxHeight()
+                .clip(RoundedCornerShape(18.dp))
+                .background(palette.panel)
+                .border(1.dp, palette.border.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text("Быстрый вход", color = palette.text, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Telegram на телефоне → Настройки → Устройства → Подключить устройство",
+                color = palette.muted,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+            Spacer(Modifier.height(18.dp))
+            if (qrLink != null) {
+                val bitmap = remember(qrLink) { createQrBitmap(qrLink, 380) }
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = "QR-код входа в Telegram",
+                        modifier = Modifier.size(300.dp).clip(RoundedCornerShape(8.dp))
+                            .background(Color.White).padding(10.dp)
+                    )
+                } else {
+                    Text("Не удалось создать QR-код", color = Color(0xFFFF8585), fontSize = 15.sp)
+                }
+                Text("Отсканируй QR-код камерой Telegram", color = palette.text, fontSize = 15.sp,
+                    modifier = Modifier.padding(top = 14.dp))
+            } else {
+                Box(
+                    Modifier.size(300.dp).clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF14263A)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("QR", color = Color(0xFF8DA6C2), fontSize = 66.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(14.dp))
+                FocusPanel("Войти по QR-коду", palette, Modifier.width(270.dp), onClick = onRequestQr)
+            }
+        }
+    }
+
+    if (countryPickerOpen) {
+        DesktopCountryPicker(
+            countries = countries,
+            palette = palette,
+            onSelect = { selectedCountry = it; countryPickerOpen = false },
+            onDismiss = { countryPickerOpen = false }
+        )
+    }
+}
+
+@Composable
+private fun DesktopCountryPicker(
+    countries: List<CallingCountry>,
+    palette: TvPalette,
+    onSelect: (CallingCountry) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(query, countries) {
+        if (query.isBlank()) countries else countries.filter {
+            it.name.contains(query, ignoreCase = true) ||
+                it.region.contains(query, ignoreCase = true) ||
+                it.dialCode.contains(query)
+        }
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.width(600.dp).height(620.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(palette.panel)
+                .padding(22.dp)
+        ) {
+            Text("Выбери страну или код", color = palette.text, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+            BasicTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                textStyle = TextStyle(color = palette.text, fontSize = 18.sp),
+                modifier = Modifier.fillMaxWidth().padding(top = 15.dp, bottom = 12.dp)
+                    .clip(RoundedCornerShape(10.dp)).background(palette.card)
+                    .padding(horizontal = 15.dp, vertical = 14.dp),
+                decorationBox = { inner ->
+                    Box {
+                        if (query.isBlank()) Text("Поиск страны или кода", color = palette.muted, fontSize = 17.sp)
+                        inner()
+                    }
+                }
+            )
+            LazyColumn(
+                Modifier.fillMaxSize().focusGroup(),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                lazyItems(filtered, key = { it.region }) { country ->
+                    FocusPanel(
+                        "${country.flag}  ${country.name}   ${country.dialCode}",
+                        palette,
+                        Modifier.fillMaxWidth()
+                    ) { onSelect(country) }
+                }
+            }
+        }
+    }
+}
+
+private fun createQrBitmap(value: String, size: Int): Bitmap? = runCatching {
+    val matrix = QRCodeWriter().encode(value, BarcodeFormat.QR_CODE, size, size)
+    Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { bitmap ->
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                bitmap.setPixel(x, y, if (matrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+            }
+        }
+    }
+}.getOrNull()
 
 @Composable
 private fun DesktopStartup(palette: TvPalette) {
@@ -199,9 +474,15 @@ private fun DesktopAuthInput(
     secret: Boolean,
     buttonLabel: String,
     palette: TvPalette,
+    keyboardType: KeyboardType = if (secret) KeyboardType.Password else KeyboardType.Text,
     onSubmit: (String) -> Unit
 ) {
     var value by remember { mutableStateOf("") }
+    val fieldFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        delay(120)
+        runCatching { fieldFocus.requestFocus() }
+    }
     Column(
         Modifier.fillMaxSize().padding(horizontal = 80.dp, vertical = 55.dp),
         verticalArrangement = Arrangement.Center
@@ -214,7 +495,8 @@ private fun DesktopAuthInput(
             singleLine = true,
             visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
             textStyle = TextStyle(color = palette.text, fontSize = 25.sp),
-            modifier = Modifier.widthIn(min = 450.dp, max = 700.dp).fillMaxWidth()
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = ImeAction.Done),
+            modifier = Modifier.focusRequester(fieldFocus).widthIn(min = 450.dp, max = 700.dp).fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp)).background(palette.panel)
                 .padding(horizontal = 23.dp, vertical = 22.dp),
             decorationBox = { inner ->
@@ -302,17 +584,30 @@ private fun DesktopFolderRail(vm: AppViewModel, palette: TvPalette) {
                 ) { vm.selectFolder(folder) }
             }
         }
-        FocusPanel("Загрузки", palette, Modifier.fillMaxWidth()) {
-            vm.openDownloads()
+        Row(
+            Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.Center
+        ) {
+            RailIconButton("↓", "Загрузки", palette) { vm.openDownloads() }
+            Spacer(Modifier.width(10.dp))
+            RailIconButton("⚙", "Настройки", palette) { vm.screen.value = Screen.Settings }
         }
-        Spacer(Modifier.height(5.dp))
-        FocusPanel("Настройки", palette, Modifier.fillMaxWidth()) {
-            vm.screen.value = Screen.Settings
-        }
-        Spacer(Modifier.height(5.dp))
-        FocusPanel("Выйти", palette, Modifier.fillMaxWidth()) {
-            vm.logout()
-        }
+    }
+}
+
+@Composable
+private fun RailIconButton(icon: String, label: String, palette: TvPalette, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.size(44.dp).onFocusChanged { focused = it.isFocused }
+                .clip(CircleShape)
+                .background(if (focused) palette.cardFocused else palette.card)
+                .border(if (focused) 2.dp else 1.dp, if (focused) palette.accent else palette.border.copy(alpha = 0.45f), CircleShape)
+                .focusable().clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) { Text(icon, color = if (focused) palette.accent else palette.text, fontSize = 21.sp) }
+        Text(label, color = palette.muted, fontSize = 10.sp, modifier = Modifier.padding(top = 3.dp))
     }
 }
 
@@ -346,8 +641,7 @@ private fun DesktopChatList(vm: AppViewModel, selectedChat: ChatItem?, palette: 
     val paths by vm.td.filePaths.collectAsState()
     val filtered = remember(chats, search) {
         if (search.isBlank()) chats else chats.filter {
-            it.title.contains(search, ignoreCase = true) ||
-                it.subtitle.contains(search, ignoreCase = true)
+            it.title.contains(search, ignoreCase = true)
         }
     }
 
@@ -444,14 +738,20 @@ private fun DesktopChatRow(
             }
         }
         Column(Modifier.weight(1f).padding(start = 11.dp)) {
-            Text(
-                chat.title,
-                color = palette.text,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    chat.title,
+                    color = palette.text,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (chat.isPinned) {
+                    Text("  📌", color = palette.accent, fontSize = 12.sp)
+                }
+            }
             Text(
                 chat.subtitle.ifBlank { "Telegram" },
                 color = palette.muted,
@@ -761,9 +1061,9 @@ private fun TelegramMessage(
                 Text("◉ ${entry.viewCount}", color = palette.muted, fontSize = 12.sp)
                 Spacer(Modifier.width(14.dp))
             }
-            if (entry.commentCount > 0) {
+            if (entry.hasComments) {
                 FocusPanel(
-                    "Комментарии · ${entry.commentCount}",
+                    if (entry.commentCount > 0) "Комментарии · ${entry.commentCount}" else "Комментарии",
                     palette,
                     Modifier.width(205.dp),
                     onClick = onOpenComments
@@ -1059,7 +1359,7 @@ private fun DesktopSettings(vm: AppViewModel, palette: TvPalette) {
             FocusPanel("Загрузки", palette, Modifier.width(155.dp), onClick = { vm.openDownloads() })
             FocusPanel("Выйти из аккаунта", palette, Modifier.width(220.dp), onClick = { vm.logout() })
         }
-        Text("TelegramTV 0.3.0 · Android TV", color = palette.muted, fontSize = 13.sp)
+        Text("TelegramTV 0.3.2 · Android TV", color = palette.muted, fontSize = 13.sp)
     }
 }
 

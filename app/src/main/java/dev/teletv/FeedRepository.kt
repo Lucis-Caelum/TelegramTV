@@ -15,6 +15,7 @@ data class FeedEntry(
     val authorSignature: String,
     val viewCount: Int,
     val commentCount: Int,
+    val hasComments: Boolean = false,
     val isOutgoing: Boolean = false
 )
 
@@ -30,6 +31,7 @@ fun Td.mapFeedMessage(chatId: Long, message: TdApi.Message): FeedEntry? {
         authorSignature = message.authorSignature.orEmpty().ifBlank { if (message.isOutgoing) "Вы" else "" },
         viewCount = message.interactionInfo?.viewCount ?: 0,
         commentCount = message.interactionInfo?.replyInfo?.replyCount ?: 0,
+        hasComments = message.interactionInfo?.replyInfo != null,
         isOutgoing = message.isOutgoing
     )
 }

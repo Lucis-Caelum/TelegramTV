@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,6 +57,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
@@ -76,6 +80,8 @@ fun PlayerScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val transfers by td.downloads.collectAsState()
     var error by remember { mutableStateOf<String?>(null) }
     var controlsVisible by remember { mutableStateOf(true) }
     var settingsVisible by remember { mutableStateOf(false) }
@@ -93,20 +99,20 @@ fun PlayerScreen(
     val player = remember(post.mediaFileId) {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                if (lowMemory) 4_000 else 8_000,
-                if (lowMemory) 18_000 else 30_000,
-                if (lowMemory) 700 else 1_000,
-                if (lowMemory) 1_500 else 2_000
+                if (lowMemory) 6_000 else 8_000,
+                if (lowMemory) 35_000 else 45_000,
+                if (lowMemory) 2_000 else 2_500,
+                if (lowMemory) 4_000 else 5_000
             )
-            .setTargetBufferBytes(if (lowMemory) 12 * 1024 * 1024 else 24 * 1024 * 1024)
-            .setPrioritizeTimeOverSizeThresholds(false)
+            .setTargetBufferBytes(if (lowMemory) 20 * 1024 * 1024 else 32 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         ExoPlayer.Builder(context)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
             .build()
             .apply {
-                val source = createTdMediaSource(td, post.mediaFileId)
+                val source = createTdMediaSource(td, post.mediaFileId, post.fileName.ifBlank { post.title })
                 setMediaSource(source)
                 addListener(object : Player.Listener {
                     override fun onPlayerError(exception: PlaybackException) {
@@ -130,6 +136,35 @@ fun PlayerScreen(
             // Keep downloaded Telegram files available for the Downloads screen.
             player.release()
         }
+    }
+
+    var resumeAfterBackground by remember { mutableStateOf(false) }
+    var backgroundPosition by remember { mutableLongStateOf(0L) }
+    DisposableEffect(lifecycleOwner, player, selectedFileId) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    resumeAfterBackground = player.playWhenReady && player.playbackState != Player.STATE_ENDED
+                    backgroundPosition = player.currentPosition.coerceAtLeast(0L)
+                    // stop() closes the active DataSource; its close() cancels the bounded TDLib range.
+                    player.pause()
+                    player.stop()
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (resumeAfterBackground) {
+                        val resumeAt = backgroundPosition
+                        player.setMediaSource(createTdMediaSource(td, selectedFileId, post.fileName.ifBlank { post.title }))
+                        player.prepare()
+                        player.seekTo(resumeAt)
+                        player.playWhenReady = true
+                        resumeAfterBackground = false
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     BackHandler(enabled = settingsVisible) { settingsVisible = false }
@@ -166,7 +201,7 @@ fun PlayerScreen(
         if (variant.fileId == selectedFileId) return
         val resumePosition = player.currentPosition.coerceAtLeast(0L)
         selectedFileId = variant.fileId
-        player.setMediaSource(createTdMediaSource(td, variant.fileId))
+        player.setMediaSource(createTdMediaSource(td, variant.fileId, variant.codec.ifBlank { post.title }))
         player.prepare()
         player.seekTo(resumePosition)
         player.playWhenReady = true
@@ -265,7 +300,20 @@ fun PlayerScreen(
                         settingsVisible = !settingsVisible
                     }
                 }
-                if (buffering) Text("Буферизация…", color = Color(0xFFB7C7DA), fontSize = 13.sp)
+                val transfer = transfers[selectedFileId]
+                if (buffering || transfer?.isStreaming == true) {
+                    val percent = if (transfer != null && transfer.totalBytes > 0L) {
+                        (transfer.downloadedBytes * 100L / transfer.totalBytes).coerceIn(0L, 100L)
+                    } else 0L
+                    val speedText = transfer?.speedBytesPerSecond?.takeIf { it > 0L }?.let { formatPlayerBytes(it) + "/с" }
+                        ?: "ожидание данных"
+                    Text(
+                        if (buffering) "Буферизация · $speedText · $percent%"
+                        else "Поток активен · $speedText",
+                        color = Color(0xFFB7C7DA),
+                        fontSize = 13.sp
+                    )
+                }
             }
         }
 
@@ -377,9 +425,16 @@ private fun TimelineControl(
     }
 }
 
-private fun createTdMediaSource(td: Td, fileId: Int): androidx.media3.exoplayer.source.MediaSource =
-    ProgressiveMediaSource.Factory(DataSource.Factory { TdDataSource(td) })
+private fun createTdMediaSource(td: Td, fileId: Int, displayName: String): androidx.media3.exoplayer.source.MediaSource =
+    ProgressiveMediaSource.Factory(DataSource.Factory { TdDataSource(td, displayName) })
         .createMediaSource(MediaItem.fromUri("td://file/$fileId"))
+
+private fun formatPlayerBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024 * 1024 -> String.format(Locale.US, "%.1f ГБ", bytes / (1024.0 * 1024 * 1024))
+    bytes >= 1024L * 1024 -> String.format(Locale.US, "%.1f МБ", bytes / (1024.0 * 1024))
+    bytes >= 1024L -> String.format(Locale.US, "%.0f КБ", bytes / 1024.0)
+    else -> "$bytes Б"
+}
 
 private fun formatPlayerTime(milliseconds: Long): String {
     val total = (milliseconds / 1000L).coerceAtLeast(0L)
