@@ -658,7 +658,7 @@ private fun TelegramMessage(
                 }
             }
             post.kind == PostKind.FILE -> {
-                FocusPanel("Открыть файл", palette, Modifier.width(260.dp), onClick = onOpenPost)
+                FocusPanel("Открыть файл", palette, Modifier.width(260.dp)) { onOpenPost(post) }
             }
         }
 

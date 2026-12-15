@@ -453,14 +453,10 @@ class Td(private val context: Context, private val secrets: Secrets) {
                     document.fileName.substringAfterLast('.', "").lowercase() in
                     setOf("mp4", "mkv", "avi", "mov", "webm", "ts", "m4v")
                 val fallbackTitle = if (isVideo) cleanFileTitle(document.fileName).ifBlank { "Видео" } else "Файл"
-                val videoDuration = document.attributes
-                    .filterIsInstance<TdApi.DocumentAttributeVideo>()
-                    .firstOrNull()?.duration?.toInt() ?: 0
                 PostItem(
                     chatId, message.id,
                     titleFrom(caption, fallbackTitle),
                     caption, message.date, if (isVideo) PostKind.VIDEO else PostKind.FILE,
-                    durationSec = videoDuration,
                     sizeBytes = maxOf(document.document.size, document.document.expectedSize),
                     mediaFileId = document.document.id,
                     previewFileId = document.thumbnail?.file?.id ?: 0
