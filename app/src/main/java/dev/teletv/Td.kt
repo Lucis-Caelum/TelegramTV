@@ -38,7 +38,7 @@ data class ChatItem(
     val lastMessageDate: Int = 0,
 )
 
-enum class PostKind { VIDEO, PHOTO, TEXT, FILE }
+enum class PostKind { VIDEO, PHOTO, TEXT, AUDIO, STICKER, FILE, OTHER }
 
 data class VideoVariant(
     val fileId: Int,
@@ -62,6 +62,8 @@ data class PostItem(
     val variants: List<VideoVariant> = emptyList(),
 )
 
+data class DeletedMessages(val chatId: Long, val ids: Set<Long>)
+
 data class AccountInfo(
     val name: String,
     val username: String = "",
@@ -80,6 +82,8 @@ class Td(private val context: Context, private val secrets: Secrets) {
     val auth: StateFlow<AuthStep> = _auth
 
     val errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val messageUpdates = MutableSharedFlow<TdApi.Message>(extraBufferCapacity = 128)
+    val deletedMessages = MutableSharedFlow<DeletedMessages>(extraBufferCapacity = 32)
 
     private val _authStatus = MutableStateFlow<String?>(null)
     val authStatus: StateFlow<String?> = _authStatus
@@ -109,10 +113,17 @@ class Td(private val context: Context, private val secrets: Secrets) {
         when (update) {
             is TdApi.UpdateAuthorizationState -> handleAuth(update.authorizationState)
             is TdApi.UpdateChatFolders -> {
-                _folders.value = update.chatFolders.map {
-                    ChatFolderItem(it.id, it.name?.text?.text?.takeIf(String::isNotBlank) ?: "Папка")
-                }
+                _folders.value = update.chatFolders
+                    .sortedBy { it.id }
+                    .map {
+                        ChatFolderItem(it.id, it.name?.text?.text?.takeIf(String::isNotBlank) ?: "Папка")
+                    }
             }
+            is TdApi.UpdateNewMessage -> messageUpdates.tryEmit(update.message)
+            is TdApi.UpdateMessageContent -> Unit
+            is TdApi.UpdateDeleteMessages -> deletedMessages.tryEmit(
+                DeletedMessages(update.chatId, update.messageIds.toSet())
+            )
             is TdApi.UpdateFile -> {
                 val local = update.file.local
                 if (local != null && local.isDownloadingCompleted && local.path.isNotBlank()) {
@@ -299,16 +310,32 @@ class Td(private val context: Context, private val secrets: Secrets) {
         return result
     }
 
-    suspend fun loadPosts(chatId: Long, limit: Int = 60): List<PostItem> {
+    suspend fun openChat(chatId: Long) {
+        request(TdApi.OpenChat(chatId))
+    }
+
+    fun closeChat(chatId: Long) {
+        send(TdApi.CloseChat(chatId))
+    }
+
+    suspend fun loadPosts(
+        chatId: Long,
+        fromMessageId: Long = 0L,
+        limit: Int = 50
+    ): List<PostItem> {
         val result = request(TdApi.GetChatHistory().apply {
             this.chatId = chatId
-            fromMessageId = 0
+            this.fromMessageId = fromMessageId
             offset = 0
             this.limit = limit.coerceIn(1, 100)
             onlyLocal = false
         })
-        return result.messages.mapNotNull { toPost(chatId, it) }.sortedByDescending { it.date }
+        return result.messages.mapNotNull { toPost(chatId, it) }
+            .distinctBy { it.messageId }
+            .sortedByDescending { it.messageId }
     }
+
+    fun mapMessage(chatId: Long, message: TdApi.Message): PostItem? = toPost(chatId, message)
 
     suspend fun searchPosts(chatId: Long, query: String, limit: Int = 50): List<PostItem> {
         if (query.isBlank()) return loadPosts(chatId, limit)
@@ -336,6 +363,19 @@ class Td(private val context: Context, private val secrets: Secrets) {
         }.replace('\n', ' ').take(100)
     }
 
+    private fun cleanFileTitle(fileName: String): String {
+        val noExtension = fileName.substringBeforeLast('.', fileName)
+        return noExtension
+            .replace(Regex("(?i)[_-](HQ|HD|FULLHD|FHD|4K|1080P|720P|480P)([_-]?\\d+)?"), "")
+            .replace('_', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(90)
+    }
+
+    private fun titleFrom(text: String, fallback: String): String =
+        text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(90) ?: fallback
+
     private fun toPost(chatId: Long, message: TdApi.Message): PostItem? {
         val content = message.content
         val post = when (content) {
@@ -343,8 +383,13 @@ class Td(private val context: Context, private val secrets: Secrets) {
                 chatId, message.id,
                 content.text.text.lineSequence().firstOrNull().orEmpty().take(100).ifBlank { "Публикация" },
                 content.text.text, message.date, PostKind.TEXT,
-                previewFileId = (content.linkPreview?.type as? TdApi.LinkPreviewTypePhoto)
-                    ?.photo?.sizes?.maxByOrNull { it.width * it.height }?.photo?.id ?: 0
+                previewFileId = when (val preview = content.linkPreview?.type) {
+                    is TdApi.LinkPreviewTypePhoto -> preview.photo.sizes.maxByOrNull { it.width * it.height }?.photo?.id ?: 0
+                    is TdApi.LinkPreviewTypeArticle -> preview.photo?.sizes?.maxByOrNull { it.width * it.height }?.photo?.id ?: 0
+                    is TdApi.LinkPreviewTypeVideo -> preview.cover?.sizes?.maxByOrNull { it.width * it.height }?.photo?.id ?: 0
+                    is TdApi.LinkPreviewTypeAnimation -> preview.animation.thumbnail?.file?.id ?: 0
+                    else -> 0
+                }
             )
             is TdApi.MessageVideo -> {
                 val video = content.video
@@ -376,7 +421,7 @@ class Td(private val context: Context, private val secrets: Secrets) {
                 }.distinctBy { it.fileId }.sortedByDescending { it.width * it.height }
                 PostItem(
                     chatId, message.id,
-                    caption.lineSequence().firstOrNull().orEmpty().take(100).ifBlank { "Видео" },
+                    titleFrom(caption, "Видео"),
                     caption, message.date, PostKind.VIDEO,
                     video.duration, maxOf(video.video.size, video.video.expectedSize),
                     video.video.id, video.thumbnail?.file?.id ?: 0,
@@ -388,7 +433,7 @@ class Td(private val context: Context, private val secrets: Secrets) {
                 val preview = photo.sizes.maxByOrNull { it.width * it.height }?.photo?.id ?: 0
                 PostItem(
                     chatId, message.id,
-                    content.caption.text.lineSequence().firstOrNull().orEmpty().take(100).ifBlank { "Фото" },
+                    titleFrom(content.caption.text, "Фото"),
                     content.caption.text, message.date, PostKind.PHOTO,
                     sizeBytes = photo.sizes.maxByOrNull { it.width * it.height }?.photo?.size ?: 0,
                     mediaFileId = preview, previewFileId = preview
@@ -399,12 +444,11 @@ class Td(private val context: Context, private val secrets: Secrets) {
                 val caption = content.caption.text
                 val isVideo = document.mimeType.startsWith("video/") ||
                     document.fileName.substringAfterLast('.', "").lowercase() in
-                    setOf("mp4", "mkv", "avi", "mov", "webm", "ts")
+                    setOf("mp4", "mkv", "avi", "mov", "webm", "ts", "m4v")
+                val fallbackTitle = if (isVideo) cleanFileTitle(document.fileName).ifBlank { "Видео" } else "Файл"
                 PostItem(
                     chatId, message.id,
-                    caption.lineSequence().firstOrNull().orEmpty().take(100).ifBlank {
-                        if (isVideo) "Видео" else "Файл"
-                    },
+                    titleFrom(caption, fallbackTitle),
                     caption, message.date, if (isVideo) PostKind.VIDEO else PostKind.FILE,
                     sizeBytes = maxOf(document.document.size, document.document.expectedSize),
                     mediaFileId = document.document.id,
@@ -415,10 +459,56 @@ class Td(private val context: Context, private val secrets: Secrets) {
                 val animation = content.animation
                 PostItem(
                     chatId, message.id,
-                    content.caption.text.lineSequence().firstOrNull().orEmpty().take(100).ifBlank { "Анимация" },
+                    titleFrom(content.caption.text, "Анимация"),
                     content.caption.text, message.date, PostKind.VIDEO,
                     animation.duration, maxOf(animation.animation.size, animation.animation.expectedSize),
                     animation.animation.id, animation.thumbnail?.file?.id ?: 0
+                )
+            }
+            is TdApi.MessageVideoNote -> {
+                val note = content.videoNote
+                PostItem(
+                    chatId, message.id, "Видео-кружок", "Видео-кружок",
+                    message.date, PostKind.VIDEO,
+                    durationSec = note.duration,
+                    sizeBytes = maxOf(note.video.size, note.video.expectedSize),
+                    mediaFileId = note.video.id,
+                    previewFileId = note.thumbnail?.file?.id ?: 0
+                )
+            }
+            is TdApi.MessageAudio -> {
+                val audio = content.audio
+                val caption = content.caption.text
+                PostItem(
+                    chatId, message.id,
+                    titleFrom(caption, listOf(audio.performer, audio.title).filter { it.isNotBlank() }.joinToString(" — ").ifBlank { "Аудио" }),
+                    caption, message.date, PostKind.AUDIO,
+                    durationSec = audio.duration,
+                    sizeBytes = maxOf(audio.audio.size, audio.audio.expectedSize),
+                    mediaFileId = audio.audio.id,
+                    previewFileId = audio.albumCoverThumbnail?.file?.id ?: 0
+                )
+            }
+            is TdApi.MessageVoiceNote -> {
+                val voice = content.voiceNote
+                val caption = content.caption.text
+                PostItem(
+                    chatId, message.id, titleFrom(caption, "Голосовое сообщение"),
+                    caption, message.date, PostKind.AUDIO,
+                    durationSec = voice.duration,
+                    sizeBytes = maxOf(voice.voice.size, voice.voice.expectedSize),
+                    mediaFileId = voice.voice.id
+                )
+            }
+            is TdApi.MessageSticker -> {
+                val sticker = content.sticker
+                PostItem(
+                    chatId, message.id,
+                    sticker.emoji.takeIf { it.isNotBlank() } ?: "Стикер",
+                    sticker.emoji, message.date, PostKind.STICKER,
+                    sizeBytes = maxOf(sticker.sticker.size, sticker.sticker.expectedSize),
+                    mediaFileId = sticker.sticker.id,
+                    previewFileId = sticker.thumbnail?.file?.id ?: sticker.sticker.id
                 )
             }
             else -> null
