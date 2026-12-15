@@ -53,6 +53,10 @@ class Td(private val context: Context, private val secrets: Secrets) {
 
     val errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
+    // TDLib допускает только один активный запрос авторизации одновременно.
+    private val authRequestLock = Any()
+    private var pendingAuthStep: AuthStep? = null
+
     fun needKeys() {
         _auth.value = AuthStep.NeedApiKeys
     }
@@ -68,6 +72,29 @@ class Td(private val context: Context, private val secrets: Secrets) {
 
     private fun onUpdate(o: TdApi.Object) {
         if (o is TdApi.UpdateAuthorizationState) handleAuth(o.authorizationState)
+    }
+
+    private fun setAuthStep(step: AuthStep) {
+        synchronized(authRequestLock) {
+            if (pendingAuthStep != null && pendingAuthStep != step) pendingAuthStep = null
+        }
+        _auth.value = step
+    }
+
+    private fun sendAuth(step: AuthStep, function: TdApi.Function<*>) {
+        val c = client ?: return
+        synchronized(authRequestLock) {
+            if (pendingAuthStep != null) return
+            pendingAuthStep = step
+        }
+        c.send(function) { result ->
+            if (result is TdApi.Error) {
+                synchronized(authRequestLock) {
+                    if (pendingAuthStep == step) pendingAuthStep = null
+                }
+                errors.tryEmit("${result.message} (${result.code})")
+            }
+        }
     }
 
     private fun handleAuth(s: TdApi.AuthorizationState) {
@@ -91,17 +118,17 @@ class Td(private val context: Context, private val secrets: Secrets) {
                 }
                 send(p)
             }
-            is TdApi.AuthorizationStateWaitPhoneNumber -> _auth.value = AuthStep.Phone
-            is TdApi.AuthorizationStateWaitCode -> _auth.value = AuthStep.Code
-            is TdApi.AuthorizationStateWaitPassword -> _auth.value = AuthStep.Password
-            is TdApi.AuthorizationStateReady -> _auth.value = AuthStep.Ready
+            is TdApi.AuthorizationStateWaitPhoneNumber -> setAuthStep(AuthStep.Phone)
+            is TdApi.AuthorizationStateWaitCode -> setAuthStep(AuthStep.Code)
+            is TdApi.AuthorizationStateWaitPassword -> setAuthStep(AuthStep.Password)
+            is TdApi.AuthorizationStateReady -> setAuthStep(AuthStep.Ready)
             is TdApi.AuthorizationStateLoggingOut,
-            is TdApi.AuthorizationStateClosing -> _auth.value = AuthStep.Loading
+            is TdApi.AuthorizationStateClosing -> setAuthStep(AuthStep.Loading)
             is TdApi.AuthorizationStateClosed -> {
                 client = null
                 if (secrets.apiId == 0) _auth.value = AuthStep.NeedApiKeys else start()
             }
-            else -> _auth.value = AuthStep.Unsupported(s.javaClass.simpleName)
+            else -> setAuthStep(AuthStep.Unsupported(s.javaClass.simpleName))
         }
     }
 
@@ -143,9 +170,12 @@ class Td(private val context: Context, private val secrets: Secrets) {
 
     // ---------- вход ----------
 
-    fun submitPhone(phone: String) = send(TdApi.SetAuthenticationPhoneNumber(phone.trim(), null))
-    fun submitCode(code: String) = send(TdApi.CheckAuthenticationCode(code.trim()))
-    fun submitPassword(password: String) = send(TdApi.CheckAuthenticationPassword(password))
+    fun submitPhone(phone: String) = sendAuth(
+        AuthStep.Phone,
+        TdApi.SetAuthenticationPhoneNumber(phone.trim(), null)
+    )
+    fun submitCode(code: String) = sendAuth(AuthStep.Code, TdApi.CheckAuthenticationCode(code.trim()))
+    fun submitPassword(password: String) = sendAuth(AuthStep.Password, TdApi.CheckAuthenticationPassword(password))
     fun logout() = send(TdApi.LogOut())
 
     /** Сменить API-ключи: закрываем клиент, после закрытия показываем ввод ключей. */
