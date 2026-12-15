@@ -288,17 +288,18 @@ class Td(private val context: Context, private val secrets: Secrets) {
     suspend fun sendText(chatId: Long, value: String): FeedEntry? {
         val content = TdApi.InputMessageText(
             TdApi.FormattedText(value.trim(), emptyArray()),
-            false,
+            null,
             true
         )
         val sent = request(
-            TdApi.SendMessage(
-                chatId,
-                0L,
-                TdApi.SendMessageOptions(),
-                null,
-                content
-            )
+            TdApi.SendMessage().apply {
+                this.chatId = chatId
+                messageThreadId = 0L
+                replyToMessageId = 0L
+                options = TdApi.MessageSendOptions()
+                replyMarkup = null
+                inputMessageContent = content
+            }
         )
         return mapFeedMessage(chatId, sent)
     }
