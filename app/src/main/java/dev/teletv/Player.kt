@@ -5,132 +5,349 @@ package dev.teletv
 import android.view.ViewGroup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import androidx.tv.material3.Text
+import kotlinx.coroutines.delay
+import java.util.Locale
 
-/**
- * Пульт: влево/вправо перемотка на 10 с, центр или Play/Pause, вверх/вниз показать панель,
- * Назад выход к списку видео.
- */
+private data class AudioTrackChoice(
+    val group: androidx.media3.common.TrackGroup,
+    val index: Int,
+    val label: String
+)
+
 @Composable
-fun PlayerScreen(td: Td, item: VideoEntry) {
+fun PlayerScreen(td: Td, post: PostItem, onBack: () -> Unit) {
     val context = LocalContext.current
     var error by remember { mutableStateOf<String?>(null) }
-    var playerView by remember { mutableStateOf<PlayerView?>(null) }
-    val focus = remember { FocusRequester() }
+    var controlsVisible by remember { mutableStateOf(true) }
+    var settingsVisible by remember { mutableStateOf(false) }
+    var currentPosition by remember { mutableLongStateOf(0L) }
+    var duration by remember { mutableLongStateOf(0L) }
+    var isPlaying by remember { mutableStateOf(true) }
+    var buffering by remember { mutableStateOf(true) }
+    var speed by remember { mutableStateOf(1f) }
+    var qualityLabel by remember { mutableStateOf("Авто") }
+    val initialFocus = remember { FocusRequester() }
+    val trackSelector = remember { DefaultTrackSelector(context) }
 
-    val player = remember {
+    val player = remember(post.mediaFileId) {
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(20_000, 60_000, 1_500, 3_000)
-            .setTargetBufferBytes(48 * 1024 * 1024)
+            .setBufferDurationsMs(8_000, 30_000, 1_000, 2_000)
+            .setTargetBufferBytes(24 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
-        ExoPlayer.Builder(context).setLoadControl(loadControl).build().apply {
-            val source = ProgressiveMediaSource.Factory(DataSource.Factory { TdDataSource(td) })
-                .createMediaSource(MediaItem.fromUri("td://file/${item.fileId}"))
-            setMediaSource(source)
-            addListener(object : Player.Listener {
-                override fun onPlayerError(e: PlaybackException) {
-                    error = "${e.errorCodeName}: ${e.cause?.message ?: e.message}"
-                }
-            })
-            prepare()
-            playWhenReady = true
+        ExoPlayer.Builder(context)
+            .setTrackSelector(trackSelector)
+            .setLoadControl(loadControl)
+            .build()
+            .apply {
+                val source = ProgressiveMediaSource.Factory(DataSource.Factory { TdDataSource(td) })
+                    .createMediaSource(MediaItem.fromUri("td://file/${post.mediaFileId}"))
+                setMediaSource(source)
+                addListener(object : Player.Listener {
+                    override fun onPlayerError(exception: PlaybackException) {
+                        error = "${exception.errorCodeName}: ${exception.cause?.message ?: exception.message}"
+                    }
+                    override fun onIsPlayingChanged(playing: Boolean) {
+                        isPlaying = playing
+                    }
+                    override fun onPlaybackStateChanged(state: Int) {
+                        buffering = state == Player.STATE_BUFFERING
+                        if (state == Player.STATE_READY && duration <= 0L) duration = this@apply.duration.coerceAtLeast(0L)
+                    }
+                })
+                prepare()
+                playWhenReady = true
+            }
+    }
+
+    DisposableEffect(player) {
+        onDispose {
+            player.release()
+            td.discard(post.mediaFileId)
         }
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            player.release()
-            td.discard(item.fileId)
+    LaunchedEffect(player) {
+        delay(300)
+        runCatching { initialFocus.requestFocus() }
+        while (true) {
+            currentPosition = player.currentPosition.coerceAtLeast(0L)
+            duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+            isPlaying = player.isPlaying
+            delay(500)
         }
     }
-    LaunchedEffect(Unit) { focus.requestFocus() }
 
     fun seekBy(deltaMs: Long) {
         val target = (player.currentPosition + deltaMs).coerceAtLeast(0L)
-        val duration = player.duration
-        player.seekTo(if (duration != C.TIME_UNSET) target.coerceAtMost(duration) else target)
-        playerView?.showController()
+        val max = player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+        player.seekTo(if (max != null) target.coerceAtMost(max) else target)
+        currentPosition = player.currentPosition
     }
 
-    fun togglePlay() {
-        if (player.isPlaying) player.pause() else player.play()
-        playerView?.showController()
-    }
+    val audioChoices = player.currentTracks.groups
+        .filter { it.type == C.TRACK_TYPE_AUDIO }
+        .flatMap { group ->
+            (0 until group.length).map { index ->
+                val format = group.getTrackFormat(index)
+                AudioTrackChoice(
+                    group.mediaTrackGroup,
+                    index,
+                    format.label ?: format.language ?: "Дорожка ${index + 1}"
+                )
+            }
+        }
 
     Box(
-        Modifier
-            .fillMaxSize()
+        Modifier.fillMaxSize()
             .background(Color.Black)
-            .focusRequester(focus)
-            .focusable()
-            .onPreviewKeyEvent { e ->
-                if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (e.key) {
-                    Key.DirectionLeft, Key.MediaRewind -> { seekBy(-10_000); true }
-                    Key.DirectionRight, Key.MediaFastForward -> { seekBy(10_000); true }
-                    Key.DirectionCenter, Key.Enter, Key.MediaPlayPause -> { togglePlay(); true }
-                    Key.MediaPlay -> { player.play(); true }
-                    Key.MediaPause -> { player.pause(); true }
-                    Key.DirectionUp, Key.DirectionDown -> { playerView?.showController(); true }
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.MediaPlayPause -> {
+                        if (player.isPlaying) player.pause() else player.play()
+                        controlsVisible = true
+                        true
+                    }
+                    Key.MediaPlay -> { player.play(); controlsVisible = true; true }
+                    Key.MediaPause -> { player.pause(); controlsVisible = true; true }
+                    Key.DirectionUp, Key.DirectionDown -> {
+                        controlsVisible = true
+                        true
+                    }
+                    Key.DirectionLeft -> if (!controlsVisible) {
+                        seekBy(-15_000)
+                        true
+                    } else false
+                    Key.DirectionRight -> if (!controlsVisible) {
+                        seekBy(15_000)
+                        true
+                    } else false
                     else -> false
                 }
             }
     ) {
         AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
+            factory = { viewContext ->
+                PlayerView(viewContext).apply {
                     this.player = player
-                    useController = true
-                    controllerShowTimeoutMs = 3000
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                     setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
                     keepScreenOn = true
                     isFocusable = false
+                    isFocusableInTouchMode = false
                     descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                    playerView = this
+                    setShutterBackgroundColor(android.graphics.Color.BLACK)
                 }
             },
             modifier = Modifier.fillMaxSize()
         )
+
+        if (controlsVisible) {
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .background(Color(0xD9000000))
+                    .padding(horizontal = 54.dp, vertical = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(post.title, color = Color.White, fontSize = 23.sp, maxLines = 1)
+                TimelineControl(
+                    position = currentPosition,
+                    duration = duration,
+                    onSeek = { seekBy(it) },
+                    palette = TvPalette(
+                        Color.Black, Color(0xFF171B25), Color(0xFF262D3A), Color(0xFF263D61),
+                        Color.White, Color(0xFFBCC4D2), Color(0xFF29A7FF), Color(0xFF29A7FF)
+                    )
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FocusAction("↶ 15с", playerPalette(), Modifier.width(150.dp)) { seekBy(-15_000) }
+                    Spacer(Modifier.width(18.dp))
+                    FocusAction(if (isPlaying) "Ⅱ  Пауза" else "▶  Плей", playerPalette(), Modifier.width(190.dp), onClick = {
+                        if (player.isPlaying) player.pause() else player.play()
+                    })
+                    Spacer(Modifier.width(18.dp))
+                    FocusAction("15с ↷", playerPalette(), Modifier.width(150.dp)) { seekBy(15_000) }
+                    Spacer(Modifier.width(18.dp))
+                    FocusAction("⚙  Настройки", playerPalette(), Modifier.width(190.dp)) {
+                        settingsVisible = !settingsVisible
+                    }
+                }
+                if (buffering) Text("Буферизация…", color = Color(0xFFB7C7DA), fontSize = 13.sp)
+            }
+        }
+
+        if (settingsVisible) {
+            Column(
+                Modifier.align(Alignment.CenterEnd).padding(end = 54.dp)
+                    .width(360.dp).clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xF0161D2A)).padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Настройки видео", color = Color.White, fontSize = 22.sp)
+                    Spacer(Modifier.weight(1f))
+                    FocusAction("×", playerPalette(), Modifier.width(46.dp), compact = true) { settingsVisible = false }
+                }
+                Text("Качество", color = Color(0xFFB7C7DA), fontSize = 14.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Авто", "1080p", "720p", "480p").forEach { label ->
+                        FocusAction(label, playerPalette(), Modifier.weight(1f), compact = true) {
+                            qualityLabel = label
+                            val size = when (label) {
+                                "1080p" -> 1920 to 1080
+                                "720p" -> 1280 to 720
+                                "480p" -> 854 to 480
+                                else -> 3840 to 2160
+                            }
+                            trackSelector.setParameters(
+                                trackSelector.buildUponParameters().setMaxVideoSize(size.first, size.second)
+                            )
+                        }
+                    }
+                }
+                Text("Аудиодорожка", color = Color(0xFFB7C7DA), fontSize = 14.sp)
+                if (audioChoices.isEmpty()) {
+                    Text("Используется дорожка файла", color = Color.White, fontSize = 15.sp)
+                } else {
+                    audioChoices.take(4).forEachIndexed { index, choice ->
+                        FocusAction(choice.label, playerPalette(), Modifier.fillMaxWidth(), compact = true) {
+                            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                .addOverride(TrackSelectionOverride(choice.group, listOf(choice.index)))
+                                .build()
+                        }
+                    }
+                }
+                Text("Скорость", color = Color(0xFFB7C7DA), fontSize = 14.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0.75f, 1f, 1.25f, 1.5f, 2f).forEach { value ->
+                        FocusAction(
+                            if (speed == value) "✓ ${value}x" else "${value}x",
+                            playerPalette(),
+                            Modifier.weight(1f),
+                            compact = true
+                        ) {
+                            speed = value
+                            player.setPlaybackSpeed(value)
+                        }
+                    }
+                }
+                Text("Качество: $qualityLabel", color = Color(0xFF8F9BAE), fontSize = 12.sp)
+            }
+        }
+
         error?.let {
-            Text(
-                it,
-                color = Color(0xFFFF6B6B),
-                modifier = Modifier.align(Alignment.BottomCenter).padding(32.dp)
-            )
+            Box(Modifier.align(Alignment.Center).background(Color(0xE0201010), RoundedCornerShape(12.dp)).padding(20.dp)) {
+                Text(it, color = Color(0xFFFF8585), fontSize = 16.sp)
+            }
         }
     }
 }
+
+@Composable
+private fun TimelineControl(
+    position: Long,
+    duration: Long,
+    onSeek: (Long) -> Unit,
+    palette: TvPalette
+) {
+    var focused by remember { mutableStateOf(false) }
+    val progress = if (duration > 0L) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
+    Row(
+        Modifier.fillMaxWidth().height(62.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (focused) palette.cardFocused else Color(0xFF1D2532))
+            .border(if (focused) 2.dp else 1.dp, if (focused) palette.accent else Color(0xFF465266), RoundedCornerShape(12.dp))
+            .focusable()
+            .onKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                when (event.key) {
+                    Key.DirectionLeft -> { onSeek(-10_000); true }
+                    Key.DirectionRight -> { onSeek(10_000); true }
+                    else -> false
+                }
+            }
+            .padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(formatPlayerTime(position), color = Color.White, fontSize = 14.sp)
+        Spacer(Modifier.width(18.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+            Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(5.dp)).background(Color(0xFF4D5666))) {
+                Box(Modifier.fillMaxWidth(progress).height(6.dp).background(palette.accent))
+            }
+        }
+        Spacer(Modifier.width(18.dp))
+        Text(if (duration > 0L) formatPlayerTime(duration) else "--:--", color = Color.White, fontSize = 14.sp)
+    }
+}
+
+private fun formatPlayerTime(milliseconds: Long): String {
+    val total = (milliseconds / 1000L).coerceAtLeast(0L)
+    val hours = total / 3600L
+    val minutes = (total % 3600L) / 60L
+    val seconds = total % 60L
+    return if (hours > 0L) String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    else String.format(Locale.US, "%02d:%02d", minutes, seconds)
+}
+
+private fun playerPalette() = TvPalette(
+    Color.Black, Color(0xFF171B25), Color(0xFF262D3A), Color(0xFF263D61),
+    Color.White, Color(0xFFBCC4D2), Color(0xFF29A7FF), Color(0xFF29A7FF)
+)
