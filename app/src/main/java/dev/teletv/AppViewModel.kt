@@ -31,6 +31,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val selectedFolder = MutableStateFlow<ChatFolderItem?>(null)
     val account = MutableStateFlow(AccountInfo("Telegram"))
     val busy = MutableStateFlow(false)
+    val loadingMorePosts = MutableStateFlow(false)
+    private var loadedAllPosts = false
     val message = MutableStateFlow<String?>(null)
     val globalSearch = MutableStateFlow("")
     val postSearch = MutableStateFlow("")
@@ -48,6 +50,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (state is AuthStep.Ready) {
                     refreshAccount()
                     refreshChats(selectedFolder.value)
+                }
+            }
+        }
+        viewModelScope.launch {
+            td.messageUpdates.collect { message ->
+                val current = screen.value as? Screen.Posts
+                if (current?.chat?.id == message.chatId) {
+                    td.mapMessage(message.chatId, message)?.let { incoming ->
+                        posts.value = (listOf(incoming) + posts.value.filterNot { it.messageId == incoming.messageId })
+                            .sortedByDescending { it.messageId }
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            td.deletedMessages.collect { deleted ->
+                val current = screen.value as? Screen.Posts
+                if (current?.chat?.id == deleted.chatId) {
+                    posts.value = posts.value.filterNot { it.messageId in deleted.ids }
                 }
             }
         }
@@ -106,14 +127,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         screen.value = Screen.Posts(chat)
         posts.value = emptyList()
         postSearch.value = ""
+        loadedAllPosts = false
         viewModelScope.launch {
             busy.value = true
             try {
-                posts.value = td.loadPosts(chat.id)
+                td.openChat(chat.id)
+                val firstPage = td.loadPosts(chat.id, fromMessageId = 0L, limit = 50)
+                posts.value = firstPage
+                loadedAllPosts = firstPage.size < 50
             } catch (error: Exception) {
                 message.value = error.message ?: "Не удалось загрузить публикации"
             } finally {
                 busy.value = false
+            }
+        }
+    }
+
+    fun loadMorePosts(chat: ChatItem) {
+        if (loadingMorePosts.value || busy.value || loadedAllPosts || postSearch.value.isNotBlank()) return
+        val oldestId = posts.value.minOfOrNull { it.messageId } ?: return
+        loadingMorePosts.value = true
+        viewModelScope.launch {
+            try {
+                val older = td.loadPosts(chat.id, fromMessageId = oldestId, limit = 50)
+                val unique = older.filterNot { item -> posts.value.any { it.messageId == item.messageId } }
+                posts.value = (posts.value + unique).distinctBy { it.messageId }.sortedByDescending { it.messageId }
+                if (older.size < 50 || unique.isEmpty()) loadedAllPosts = true
+            } catch (error: Exception) {
+                message.value = error.message ?: "Не удалось загрузить более ранние публикации"
+            } finally {
+                loadingMorePosts.value = false
             }
         }
     }
@@ -153,7 +196,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         screen.value = when (val current = screen.value) {
             is Screen.Play -> Screen.PostDetails(current.post, current.chat)
             is Screen.PostDetails -> Screen.Posts(current.chat)
-            is Screen.Posts, Screen.Settings -> Screen.Chats
+            is Screen.Posts -> {
+                td.closeChat(current.chat.id)
+                Screen.Chats
+            }
+            Screen.Settings -> Screen.Chats
             Screen.Chats -> Screen.Chats
         }
     }
