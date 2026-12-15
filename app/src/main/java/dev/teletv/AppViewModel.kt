@@ -294,7 +294,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 chats.value = chats.value.map { item ->
                     if (item.id == chat.id) item.copy(
-                        subtitle = text.replace('\\n', ' ').take(100),
+                        subtitle = text.replace('\n', ' ').take(100),
                         lastMessageDate = sent.date
                     ) else item
                 }
