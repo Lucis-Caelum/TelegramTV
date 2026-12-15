@@ -40,6 +40,14 @@ data class ChatItem(
 
 enum class PostKind { VIDEO, PHOTO, TEXT, FILE }
 
+data class VideoVariant(
+    val fileId: Int,
+    val width: Int,
+    val height: Int,
+    val sizeBytes: Long,
+    val codec: String = "",
+)
+
 data class PostItem(
     val chatId: Long,
     val messageId: Long,
@@ -51,6 +59,7 @@ data class PostItem(
     val sizeBytes: Long = 0,
     val mediaFileId: Int = 0,
     val previewFileId: Int = 0,
+    val variants: List<VideoVariant> = emptyList(),
 )
 
 data class AccountInfo(
@@ -340,12 +349,38 @@ class Td(private val context: Context, private val secrets: Secrets) {
             is TdApi.MessageVideo -> {
                 val video = content.video
                 val caption = content.caption.text
+                val variants = buildList {
+                    add(
+                        VideoVariant(
+                            fileId = video.video.id,
+                            width = video.width,
+                            height = video.height,
+                            sizeBytes = maxOf(video.video.size, video.video.expectedSize),
+                            codec = "Исходное"
+                        )
+                    )
+                    content.alternativeVideos.forEach { alternative ->
+                        val file = alternative.video
+                        if (file != null && file.id > 0) {
+                            add(
+                                VideoVariant(
+                                    fileId = file.id,
+                                    width = alternative.width,
+                                    height = alternative.height,
+                                    sizeBytes = maxOf(file.size, file.expectedSize),
+                                    codec = alternative.codec
+                                )
+                            )
+                        }
+                    }
+                }.distinctBy { it.fileId }.sortedByDescending { it.width * it.height }
                 PostItem(
                     chatId, message.id,
                     caption.lineSequence().firstOrNull().orEmpty().take(100).ifBlank { "Видео" },
                     caption, message.date, PostKind.VIDEO,
                     video.duration, maxOf(video.video.size, video.video.expectedSize),
-                    video.video.id, video.thumbnail?.file?.id ?: 0
+                    video.video.id, video.thumbnail?.file?.id ?: 0,
+                    variants
                 )
             }
             is TdApi.MessagePhoto -> {
