@@ -109,8 +109,6 @@ class Td(private val context: Context, private val secrets: Secrets) {
                 if (local != null && local.isDownloadingCompleted && local.path.isNotBlank()) {
                     _filePaths.value = _filePaths.value + (update.file.id to local.path)
                     requestedPreviewIds.remove(update.file.id)
-                } else if (local != null && local.path.isNotBlank() && File(local.path).exists()) {
-                    _filePaths.value = _filePaths.value + (update.file.id to local.path)
                 }
             }
         }
