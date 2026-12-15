@@ -110,7 +110,7 @@ class Td(private val context: Context, private val secrets: Secrets) {
             is TdApi.UpdateAuthorizationState -> handleAuth(update.authorizationState)
             is TdApi.UpdateChatFolders -> {
                 _folders.value = update.chatFolders.map {
-                    ChatFolderItem(it.id, it.title.takeIf(String::isNotBlank) ?: "Папка")
+                    ChatFolderItem(it.id, it.name?.text?.text?.takeIf(String::isNotBlank) ?: "Папка")
                 }
             }
             is TdApi.UpdateFile -> {
@@ -266,10 +266,10 @@ class Td(private val context: Context, private val secrets: Secrets) {
     suspend fun getAccountInfo(): AccountInfo {
         val me = request(TdApi.GetMe())
         val displayName = listOf(me.firstName, me.lastName).filter(String::isNotBlank).joinToString(" ")
-            .ifBlank { me.username.ifBlank { "Telegram" } }
+            .ifBlank { me.usernames?.activeUsernames?.firstOrNull().orEmpty().ifBlank { "Telegram" } }
         return AccountInfo(
             name = displayName,
-            username = me.username,
+            username = me.usernames?.activeUsernames?.firstOrNull().orEmpty(),
             avatarFileId = me.profilePhoto?.small?.id ?: 0
         ).also { requestPreview(it.avatarFileId) }
     }
@@ -301,7 +301,7 @@ class Td(private val context: Context, private val secrets: Secrets) {
 
     suspend fun loadPosts(chatId: Long, limit: Int = 60): List<PostItem> {
         val result = request(TdApi.GetChatHistory().apply {
-            chatId = chatId
+            this.chatId = chatId
             fromMessageId = 0
             offset = 0
             this.limit = limit.coerceIn(1, 100)
