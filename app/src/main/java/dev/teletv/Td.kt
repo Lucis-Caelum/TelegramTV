@@ -288,7 +288,6 @@ class Td(private val context: Context, private val secrets: Secrets) {
                 avatarFileId = avatarId,
                 lastMessageDate = chat.lastMessage?.date ?: 0
             )
-            requestPreview(avatarId)
         }
         return result
     }
@@ -390,9 +389,6 @@ class Td(private val context: Context, private val secrets: Secrets) {
             }
             else -> null
         }
-        if (post != null) {
-            requestPreview(post.previewFileId)
-        }
         return post
     }
 
@@ -421,19 +417,6 @@ class Td(private val context: Context, private val secrets: Secrets) {
             }
         }
     }
-
-    private fun previewText(text: TdApi.FormattedText?): String =
-        text?.text.orEmpty().replace('\n', ' ').take(100)
-
-    private fun previewText(message: TdApi.Message?, unused: Unit = Unit): String = previewText(message?.let {
-        when (val c = it.content) {
-            is TdApi.MessageText -> c.text
-            is TdApi.MessagePhoto -> c.caption
-            is TdApi.MessageVideo -> c.caption
-            is TdApi.MessageDocument -> c.caption
-            else -> null
-        }
-    })
 
     fun discard(fileId: Int) {
         send(TdApi.CancelDownloadFile(fileId, false))
