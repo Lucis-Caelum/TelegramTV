@@ -50,6 +50,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -73,11 +74,11 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.absoluteValue
 
 data class TvPalette(
     val background: Color,
@@ -114,6 +115,7 @@ fun App(vm: AppViewModel, palette: TvPalette) {
     var drawerExpanded by remember { mutableStateOf(true) }
     val searchFocusRequester = remember { FocusRequester() }
     val drawerFocusRequester = remember { FocusRequester() }
+    val uiScope = rememberCoroutineScope()
 
     LaunchedEffect(drawerExpanded, auth) {
         if (drawerExpanded && auth is AuthStep.Ready && screen !is Screen.Play) {
@@ -169,7 +171,10 @@ fun App(vm: AppViewModel, palette: TvPalette) {
                                     drawerExpanded = false
                                     vm.globalSearch.value = ""
                                     vm.screen.value = Screen.Chats
-                                    LaunchedEffectSearch(searchFocusRequester)
+                                    uiScope.launch {
+                                        delay(180)
+                                        runCatching { searchFocusRequester.requestFocus() }
+                                    }
                                 },
                                 onSelectFolder = {
                                     drawerExpanded = false
@@ -251,14 +256,6 @@ private fun StartupScreen(palette: TvPalette) {
             modifier = Modifier.padding(top = 22.dp))
         Text("Подключаемся к Telegram…", color = palette.muted, fontSize = 16.sp,
             modifier = Modifier.padding(top = 8.dp))
-    }
-}
-
-@Composable
-private fun LaunchedEffectSearch(requester: FocusRequester) {
-    LaunchedEffect(requester) {
-        delay(180)
-        runCatching { requester.requestFocus() }
     }
 }
 
@@ -911,7 +908,7 @@ private fun InitialsAvatar(name: String, palette: TvPalette, modifier: Modifier 
     )
     val initials = name.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
         .take(2).mapNotNull { it.firstOrNull()?.uppercaseChar() }.joinToString("").ifBlank { "T" }
-    val color = colors[name.hashCode().absoluteValue % colors.size]
+    val color = colors[Math.floorMod(name.hashCode(), colors.size)]
     Box(modifier.background(color), contentAlignment = Alignment.Center) {
         Text(initials, color = Color.White, fontSize = fontSize, fontWeight = FontWeight.Bold, maxLines = 1)
     }
