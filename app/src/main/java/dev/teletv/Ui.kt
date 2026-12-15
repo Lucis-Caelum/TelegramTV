@@ -55,9 +55,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.foundation.lazy.grid.TvGridCells
-import androidx.tv.foundation.lazy.grid.TvLazyVerticalGrid
-import androidx.tv.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
@@ -370,8 +370,8 @@ private fun ChatHome(
         when {
             busy && chats.isEmpty() -> CenterMessage("Загружаем чаты…", palette)
             filtered.isEmpty() -> CenterMessage(if (search.isBlank()) "В этой папке пока нет чатов" else "Ничего не найдено", palette)
-            else -> TvLazyVerticalGrid(
-                columns = TvGridCells.Fixed(4),
+            else -> LazyVerticalGrid(
+                columns = GridCells.Fixed(4),
                 contentPadding = PaddingValues(bottom = 30.dp),
                 horizontalArrangement = Arrangement.spacedBy(22.dp),
                 verticalArrangement = Arrangement.spacedBy(25.dp),
