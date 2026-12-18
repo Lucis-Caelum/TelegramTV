@@ -1,0 +1,43 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <!--
+        Иконка системного загрузочного экрана без отдельной подложки: круг диаметром 192
+        (ровно маска системы, 2/3 от 288) и самолётик внутри него. Ничего не выходит за маску.
+    -->
+    <path android:pathData="M48,144 a96,96 0 1,0 192,0 a96,96 0 1,0 -192,0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="60"
+                android:startY="240"
+                android:endX="230"
+                android:endY="48"
+                android:type="linear">
+                <item
+                    android:color="#FF1C8DD0"
+                    android:offset="0" />
+                <item
+                    android:color="#FF3AB7F2"
+                    android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <group
+        android:scaleX="1.3922"
+        android:scaleY="1.3922"
+        android:translateX="63.607"
+        android:translateY="66.983">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M89,19 L19,45 C14,47 14,52 20,54 L38,61 L45,85 C46,89 50,91 54,87 L64,77 L82,91 C87,95 92,92 93,86 L100,25 C101,19 96,16 89,19 Z" />
+        <path
+            android:fillColor="#FFB9E3F7"
+            android:pathData="M38,61 L85,30 C89,27 92,29 88,34 L64,77 L54,87 Z" />
+        <path
+            android:fillColor="#FFE1F3FB"
+            android:pathData="M54,87 L64,77 L72,84 Z" />
+    </group>
+</vector>
