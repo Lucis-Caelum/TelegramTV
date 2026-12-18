@@ -1,11 +1,43 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="320dp"
     android:height="180dp"
     android:viewportWidth="320"
     android:viewportHeight="180">
-    <path android:fillColor="#229ED9" android:pathData="M0,0h320v180h-320z" />
-    <path android:fillColor="#FFFFFFFF"
-        android:pathData="M203,39 L116,73 C110,76 110,80 116,83 L139,92 L148,124 C150,128 153,129 156,126 L171,111 L194,128 C198,131 202,129 204,124 L216,47 C217,41 212,37 203,39 Z" />
-    <path android:fillColor="#B9E3F7"
-        android:pathData="M139,92 L197,57 C201,55 204,56 201,60 L171,111 L156,126 Z" />
+    <!-- Баннер Android TV 320x180: градиент Telegram, мягкий круг и самолётик строго по центру кадра. -->
+    <path android:pathData="M0,0h320v180h-320z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="0"
+                android:startY="180"
+                android:endX="320"
+                android:endY="0"
+                android:type="linear">
+                <item
+                    android:color="#FF1C8DD0"
+                    android:offset="0" />
+                <item
+                    android:color="#FF3AB7F2"
+                    android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:fillColor="#24FFFFFF"
+        android:pathData="M86,90 a74,74 0 1,0 148,0 a74,74 0 1,0 -148,0 Z" />
+    <group
+        android:scaleX="1.0146"
+        android:scaleY="1.0146"
+        android:translateX="101.41"
+        android:translateY="33.87">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M89,19 L19,45 C14,47 14,52 20,54 L38,61 L45,85 C46,89 50,91 54,87 L64,77 L82,91 C87,95 92,92 93,86 L100,25 C101,19 96,16 89,19 Z" />
+        <path
+            android:fillColor="#FFB9E3F7"
+            android:pathData="M38,61 L85,30 C89,27 92,29 88,34 L64,77 L54,87 Z" />
+        <path
+            android:fillColor="#FFE1F3FB"
+            android:pathData="M54,87 L64,77 L72,84 Z" />
+    </group>
 </vector>
