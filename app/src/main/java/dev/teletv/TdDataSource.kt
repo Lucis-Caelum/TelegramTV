@@ -18,24 +18,39 @@ import kotlin.math.min
 /**
  * Bounded, seekable stream from Telegram through TDLib.
  *
- * TDLib stores downloaded bytes in its file cache. Each request is limited to a fixed window;
- * reaching the window limit cancels that range automatically. When the player closes, the
- * outstanding transfer is cancelled and the temporary TDLib cache entry is evicted unless
- * the user separately requested an offline download.
+ * TDLib stores downloaded bytes in its file cache. Each request is limited to a window whose size
+ * follows the video bitrate (see [streamWindowBytes]): about "read-ahead seconds" of media.
+ * Reaching the window limit cancels that range automatically, so downloading pauses by itself
+ * when the player already holds enough data. When the player closes, the outstanding transfer is
+ * cancelled and the temporary TDLib cache entry is evicted unless the user separately requested
+ * an offline download.
  *
- * This is not a diskless HTTP stream: TDLib's ReadFilePart reads from its local file cache.
- * The application keeps only a bounded working window and removes stream-only files afterwards.
+ * This is not a diskless HTTP stream and not DASH: Telegram serves one progressive file per
+ * video without a segment manifest, so the sliding window works on byte ranges of that file.
  */
 class TdDataSource(
     private val td: Td,
-    private val displayName: String
+    private val displayName: String,
+    private val windowBytes: Long = DEFAULT_WINDOW_BYTES
 ) : BaseDataSource(true) {
 
-    private companion object {
-        const val STREAM_WINDOW_BYTES = 16L * 1024L * 1024L
-        const val READ_CHUNK_BYTES = 256L * 1024L
-        const val WAIT_TIMEOUT_MS = 120_000L
-        const val POLL_INTERVAL_MS = 40L
+    companion object {
+        const val DEFAULT_WINDOW_BYTES = 16L * 1024L * 1024L
+        private const val MIN_WINDOW_BYTES = 6L * 1024L * 1024L
+        private const val MAX_WINDOW_BYTES = 64L * 1024L * 1024L
+        private const val READ_CHUNK_BYTES = 256L * 1024L
+        private const val WAIT_TIMEOUT_MS = 120_000L
+        private const val POLL_INTERVAL_MS = 40L
+
+        /**
+         * Размер окна подкачки в байтах: битрейт × (запас вперёд + небольшой резерв).
+         * Для 1080p (около 6 Мбит/с) при запасе 30 с это порядка 28 МБ; для 4K окно растёт,
+         * но не выходит за пределы, безопасные для телевизора с 2 ГБ памяти.
+         */
+        fun streamWindowBytes(bytesPerSecond: Long, readAheadSeconds: Int): Long {
+            if (bytesPerSecond <= 0L) return DEFAULT_WINDOW_BYTES
+            return (bytesPerSecond * (readAheadSeconds + 6L)).coerceIn(MIN_WINDOW_BYTES, MAX_WINDOW_BYTES)
+        }
     }
 
     private var uri: Uri? = null
@@ -93,7 +108,7 @@ class TdDataSource(
 
     private fun startWindow(from: Long) {
         if (from >= fileSize) return
-        val limit = min(STREAM_WINDOW_BYTES, fileSize - from)
+        val limit = min(windowBytes.coerceIn(MIN_WINDOW_BYTES, MAX_WINDOW_BYTES), fileSize - from)
         td.requestStreamRange(fileId, from, limit)
         windowEnd = from + limit
     }
