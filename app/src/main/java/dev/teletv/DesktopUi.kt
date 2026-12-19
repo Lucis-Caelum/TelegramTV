@@ -47,6 +47,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -65,10 +67,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.abs
 
 @Composable
 fun DesktopApp(vm: AppViewModel, palette: TvPalette) {
-    ProvideTvScale {
+    val fontScale by vm.fontScale.collectAsState()
+    ProvideTvScale(fontScale) {
         DesktopAppContent(vm, palette)
     }
 }
@@ -79,9 +83,15 @@ private fun DesktopAppContent(vm: AppViewModel, palette: TvPalette) {
     val screen by vm.screen.collectAsState()
     val message by vm.message.collectAsState()
     val authStatus by vm.td.authStatus.collectAsState()
+    val accounts by vm.savedAccounts.collectAsState()
+    val hasOtherAccounts = accounts.any { it.isSignedIn }
+    val backToAccounts: (() -> Unit)? = if (hasOtherAccounts) ({ vm.leaveAccount() }) else null
 
     BackHandler(enabled = screen !is Screen.Chats && auth == AuthStep.Ready) {
         vm.back()
+    }
+    BackHandler(enabled = (auth == AuthStep.Phone || auth is AuthStep.Qr) && hasOtherAccounts) {
+        vm.leaveAccount()
     }
 
     LaunchedEffect(message) {
@@ -99,17 +109,21 @@ private fun DesktopAppContent(vm: AppViewModel, palette: TvPalette) {
                 "В этой сборке не настроено подключение к Telegram.",
                 palette
             )
-            AuthStep.Phone -> PhoneLoginScreen(
+            AuthStep.ChooseAccount -> AccountPickerScreen(
+                accounts = accounts,
                 palette = palette,
-                qrLink = null,
-                onSubmitPhone = { vm.td.submitPhone(it) },
-                onRequestQr = { vm.td.requestQrAuthentication() }
+                onSelect = { vm.switchAccount(it.id) },
+                onAdd = { vm.addAccount() },
+                onRemove = { vm.removeAccount(it.id) }
             )
-            is AuthStep.Qr -> PhoneLoginScreen(
+            // Одна ветка для телефона и QR: введённый номер не теряется, когда приходит QR-код.
+            AuthStep.Phone, is AuthStep.Qr -> PhoneLoginScreen(
                 palette = palette,
-                qrLink = state.link,
+                qrLink = (state as? AuthStep.Qr)?.link,
                 onSubmitPhone = { vm.td.submitPhone(it) },
-                onRequestQr = { vm.td.requestQrAuthentication() }
+                onRequestQr = { vm.td.requestQrAuthentication() },
+                onEnsureQr = { vm.td.ensureQrAuthentication() },
+                onBackToAccounts = backToAccounts
             )
             AuthStep.Code -> AuthInputScreen(
                 "Код подтверждения",
@@ -136,10 +150,15 @@ private fun DesktopAppContent(vm: AppViewModel, palette: TvPalette) {
                 ) { vm.back() }
                 is Screen.Document -> DocumentViewerScreen(vm, current.post, current.chat, palette) { vm.back() }
                 is Screen.Play -> PlayerScreen(
-                    vm.td, current.post,
+                    td = vm.td,
+                    post = current.post,
+                    chatTitle = current.chat.title,
+                    queue = current.queue,
                     autoPlay = vm.autoPlayVideos.value,
-                    lowMemory = vm.lowMemoryPlayback.value
-                ) { vm.back() }
+                    lowMemory = vm.lowMemoryPlayback.value,
+                    onSelect = { vm.play(it, current.chat, current.queue) },
+                    onBack = { vm.back() }
+                )
                 is Screen.Comments -> DesktopCommentsScreen(vm, current.post, current.chat, palette)
                 Screen.Profile -> ProfileScreen(vm, palette) { vm.back() }
                 Screen.Downloads -> DownloadsScreen(vm, palette) { vm.back() }
@@ -188,7 +207,7 @@ private fun DesktopShell(vm: AppViewModel, selectedChat: ChatItem?, palette: TvP
 private fun FolderRail(vm: AppViewModel, palette: TvPalette) {
     val account by vm.account.collectAsState()
     val paths by vm.td.filePaths.collectAsState()
-    val folders by vm.folders.collectAsState()
+    val folders by vm.railFolders.collectAsState()
     val selected by vm.selectedFolder.collectAsState()
 
     LaunchedEffect(account.avatarFileId) { vm.td.requestPreview(account.avatarFileId) }
@@ -216,9 +235,11 @@ private fun FolderRail(vm: AppViewModel, palette: TvPalette) {
                 RailButton(TvIcon.CHAT, "Все чаты", palette, selected == null) { vm.selectFolder(null) }
             }
             items(folders, key = { "folder-${it.id}" }) { folder ->
-                RailButton(TvIcon.FOLDER, folder.title, palette, selected?.id == folder.id) {
-                    vm.selectFolder(folder)
-                }
+                val isArchive = folder.id == ARCHIVE_FOLDER_ID
+                RailButton(
+                    if (isArchive) TvIcon.ARCHIVE else TvIcon.FOLDER,
+                    folder.title, palette, selected?.id == folder.id
+                ) { vm.selectFolder(folder) }
             }
         }
         Spacer(Modifier.height(dpx(8)))
@@ -269,24 +290,14 @@ private fun RailButton(
 }
 
 @Composable
-private fun PanelNotice(text: String, palette: TvPalette) {
-    Box(Modifier.fillMaxSize().padding(dpx(30)), contentAlignment = Alignment.Center) {
-        Text(text, color = palette.muted, fontSize = spx(26), textAlign = TextAlign.Center)
-    }
-}
-
-@Composable
 private fun ChatListPanel(vm: AppViewModel, selectedChat: ChatItem?, palette: TvPalette) {
     val chats by vm.chats.collectAsState()
     val search by vm.globalSearch.collectAsState()
+    val searchResults by vm.chatSearchResults.collectAsState()
     val busy by vm.busy.collectAsState()
     val selectedFolder by vm.selectedFolder.collectAsState()
     val paths by vm.td.filePaths.collectAsState()
-    val filtered = remember(chats, search) {
-        if (search.isBlank()) chats else chats.filter {
-            it.title.contains(search, ignoreCase = true)
-        }
-    }
+    val shown = if (search.isBlank()) chats else searchResults.orEmpty()
 
     Column(Modifier.width(dpx(540)).fillMaxHeight().glassPanel(palette, dpx(30))) {
         Row(
@@ -301,7 +312,7 @@ private fun ChatListPanel(vm: AppViewModel, selectedChat: ChatItem?, palette: Tv
                     Text("TV", color = palette.accent, fontSize = spx(36), fontWeight = FontWeight.Bold, maxLines = 1)
                 }
                 Text(
-                    selectedFolder?.title ?: "Все чаты",
+                    if (search.isNotBlank()) "Поиск по всем чатам" else selectedFolder?.title ?: "Все чаты",
                     color = palette.muted,
                     fontSize = spx(21),
                     maxLines = 1,
@@ -313,21 +324,23 @@ private fun ChatListPanel(vm: AppViewModel, selectedChat: ChatItem?, palette: Tv
             value = search,
             hint = "Поиск по чатам",
             palette = palette,
-            onValueChange = { vm.globalSearch.value = it },
+            onValueChange = { vm.searchChats(it) },
             modifier = Modifier.fillMaxWidth().padding(horizontal = dpx(24), vertical = dpx(16))
         )
         when {
-            busy && chats.isEmpty() -> PanelNotice("Загружаем чаты…", palette)
-            filtered.isEmpty() -> PanelNotice(
-                if (search.isBlank()) "В этой папке пока нет чатов" else "Ничего не найдено",
-                palette
+            busy && chats.isEmpty() && search.isBlank() -> ChatListSkeleton(palette)
+            shown.isEmpty() -> EmptyState(
+                emoji = if (search.isBlank()) "📭" else "🔍",
+                title = if (search.isBlank()) "Здесь пока нет чатов" else "Ничего не найдено",
+                subtitle = if (search.isBlank()) "Новые сообщения появятся здесь" else "Проверь название или @username",
+                palette = palette
             )
             else -> LazyColumn(
                 Modifier.fillMaxSize().focusGroup(),
                 contentPadding = PaddingValues(start = dpx(18), end = dpx(18), top = dpx(8), bottom = dpx(28)),
                 verticalArrangement = Arrangement.spacedBy(dpx(4))
             ) {
-                items(filtered, key = { it.id }) { chat ->
+                items(shown, key = { it.id }) { chat ->
                     ChatRow(
                         chat = chat,
                         td = vm.td,
@@ -355,6 +368,8 @@ private fun ChatRow(
     FocusSurface(
         palette, RoundedCornerShape(dpx(22)), Modifier.fillMaxWidth().height(dpx(114)),
         selected = selected,
+        // Закреплённые чаты слегка подсвечены, чтобы закреп было видно с расстояния.
+        restColor = if (chat.isPinned) palette.accent.copy(alpha = 0.07f) else Color.Transparent,
         focusScale = 1.02f,
         onClick = onClick
     ) {
@@ -381,6 +396,10 @@ private fun ChatRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    if (chat.isPinned) {
+                        Spacer(Modifier.width(dpx(8)))
+                        TvIconView(TvIcon.PIN, palette.accent, boxSize = dpx(30))
+                    }
                     if (chat.lastMessageDate > 0) {
                         Text(
                             tvClock(chat.lastMessageDate),
@@ -401,10 +420,6 @@ private fun ChatRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    if (chat.isPinned) {
-                        Spacer(Modifier.width(dpx(8)))
-                        TvIconView(TvIcon.PIN, palette.muted, boxSize = dpx(22))
-                    }
                     if (chat.unreadCount > 0) {
                         Spacer(Modifier.width(dpx(8)))
                         CountBadge(chat.unreadCount, palette)
@@ -417,25 +432,28 @@ private fun ChatRow(
 
 @Composable
 private fun ConversationWelcome(palette: TvPalette) {
-    Column(
-        Modifier.fillMaxSize().padding(dpx(50)),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        BrandMark(dpx(140))
-        Text(
-            "Выбери чат слева",
-            color = palette.text,
-            fontSize = spx(42),
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(top = dpx(28))
-        )
-        Text(
-            "Здесь откроются переписка и публикации канала.",
-            color = palette.muted,
-            fontSize = spx(26),
-            modifier = Modifier.padding(top = dpx(12))
-        )
+    Box(Modifier.fillMaxSize()) {
+        FloatingEmojis(listOf("✈️", "💬", "✨", "🎬", "📸", "🌙"), maxAlpha = 0.18f)
+        Column(
+            Modifier.fillMaxSize().padding(dpx(50)),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            BouncingEmoji("💬", spx(110))
+            Text(
+                "Выбери чат слева",
+                color = palette.text,
+                fontSize = spx(42),
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = dpx(28))
+            )
+            Text(
+                "Здесь откроются переписка и публикации канала.",
+                color = palette.muted,
+                fontSize = spx(26),
+                modifier = Modifier.padding(top = dpx(12))
+            )
+        }
     }
 }
 
@@ -531,6 +549,17 @@ private fun ConversationPanel(vm: AppViewModel, chat: ChatItem, palette: TvPalet
     val scope = rememberCoroutineScope()
     val rows = remember(posts) { buildFeedRows(posts) }
     val showDown by remember { derivedStateOf { listState.firstVisibleItemIndex > 3 } }
+    val contentFocus = remember { FocusRequester() }
+    var focusMoved by remember(chat.id) { mutableStateOf(false) }
+
+    // После выбора чата фокус переходит на самое свежее сообщение, а не остаётся в списке чатов.
+    LaunchedEffect(chat.id, rows.isNotEmpty(), search.isBlank()) {
+        if (!focusMoved && rows.isNotEmpty() && search.isBlank()) {
+            delay(150)
+            runCatching { contentFocus.requestFocus() }
+            focusMoved = true
+        }
+    }
 
     LaunchedEffect(latestScrollRequest, chat.id) {
         if (latestScrollRequest != null && chat.isPrivate) {
@@ -586,11 +615,28 @@ private fun ConversationPanel(vm: AppViewModel, chat: ChatItem, palette: TvPalet
         }
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
+            val firstMessageKey = rows.firstOrNull { it is FeedRow.Message }
+                ?.let { (it as FeedRow.Message).entry.key }
             when {
-                busy && posts.isEmpty() -> PanelNotice("Загружаем сообщения…", palette)
-                posts.isEmpty() -> PanelNotice(
-                    if (search.isBlank()) "В этом чате пока нет сообщений" else "Ничего не найдено",
-                    palette
+                busy && posts.isEmpty() -> Column(
+                    Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Spinner(palette.accent, dpx(72))
+                    Text(
+                        "Загружаем сообщения",
+                        color = palette.muted,
+                        fontSize = spx(26),
+                        modifier = Modifier.padding(top = dpx(20), bottom = dpx(12))
+                    )
+                    LoadingDots(palette.accent)
+                }
+                posts.isEmpty() -> EmptyState(
+                    emoji = if (search.isBlank()) "🤫" else "🔍",
+                    title = if (search.isBlank()) "Здесь пока тихо" else "Ничего не найдено",
+                    subtitle = if (search.isBlank()) "Напиши первым или дождись новых сообщений" else "Попробуй другой запрос",
+                    palette = palette
                 )
                 else -> LazyColumn(
                     state = listState,
@@ -616,28 +662,24 @@ private fun ConversationPanel(vm: AppViewModel, chat: ChatItem, palette: TvPalet
                                 palette = palette,
                                 paths = paths,
                                 td = vm.td,
+                                focusRequester = if (row.entry.key == firstMessageKey) contentFocus else null,
                                 onOpenPost = { selectedPost -> vm.openPost(selectedPost, chat) },
                                 onOpenComments = { vm.openComments(row.entry.post, chat) },
-                                onPlay = { media ->
-                                    vm.play(
-                                        media.copy(
-                                            title = row.entry.post.title,
-                                            text = row.entry.post.text
-                                        ),
-                                        chat
-                                    )
-                                }
+                                onPlay = { media -> vm.play(media, chat) }
                             )
                         }
                     }
                     if (loadingMore) {
                         item(key = "loading-more") {
-                            Text(
-                                "Загружаем историю…",
-                                color = palette.muted,
-                                fontSize = spx(22),
-                                modifier = Modifier.padding(dpx(18))
-                            )
+                            Row(
+                                Modifier.fillMaxWidth().padding(dpx(18)),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Загружаем историю", color = palette.muted, fontSize = spx(22))
+                                Spacer(Modifier.width(dpx(14)))
+                                LoadingDots(palette.accent, dotSize = dpx(8))
+                            }
                         }
                     }
                 }
@@ -722,7 +764,7 @@ private fun MessageComposer(vm: AppViewModel, chat: ChatItem, palette: TvPalette
             palette, CircleShape, Modifier.size(dpx(60)),
             restColor = if (canSend) palette.sendStart else palette.card,
             focusedColor = if (canSend) palette.sendEnd else palette.cardFocused,
-            focusScale = 1.06f,
+            focusScale = 1.08f,
             contentAlignment = Alignment.Center,
             onClick = { sendNow() }
         ) {
@@ -738,6 +780,7 @@ private fun TelegramMessage(
     palette: TvPalette,
     paths: Map<Int, String>,
     td: Td,
+    focusRequester: FocusRequester?,
     onOpenPost: (PostItem) -> Unit,
     onOpenComments: () -> Unit,
     onPlay: (PostItem) -> Unit
@@ -783,6 +826,7 @@ private fun TelegramMessage(
         }
         Column(
             Modifier.widthIn(max = dpx(if (hasMedia) 900 else 860))
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester).focusGroup() else Modifier)
                 .then(bubbleFill).then(bubbleBorder)
                 .padding(
                     if (hasMedia) PaddingValues(start = dpx(12), end = dpx(12), top = dpx(12), bottom = dpx(16))
@@ -997,6 +1041,9 @@ private fun MediaTile(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+        } else if (previewId > 0) {
+            // Миниатюра ещё загружается: мягкий блик вместо пустого прямоугольника.
+            Box(Modifier.fillMaxSize().shimmer(palette.card, palette.cardFocused))
         } else {
             Text(
                 when (media.kind) {
@@ -1150,14 +1197,18 @@ fun DesktopCommentsScreen(
         }
         Spacer(Modifier.height(dpx(18)))
         when {
-            loading && replies.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text("Загружаем комментарии…", color = palette.muted, fontSize = spx(26))
+            loading && replies.isEmpty() -> Column(
+                Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Spinner(palette.accent, dpx(64))
+                Text("Загружаем комментарии", color = palette.muted, fontSize = spx(26), modifier = Modifier.padding(top = dpx(16)))
             }
-            replies.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(
-                    "Комментарии недоступны или пока отсутствуют.",
-                    color = palette.muted,
-                    fontSize = spx(26)
+            replies.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth()) {
+                EmptyState(
+                    "💭", "Комментариев пока нет",
+                    "Обсуждение недоступно или ещё не началось", palette
                 )
             }
             else -> LazyColumn(
@@ -1261,7 +1312,7 @@ private fun SettingsLabel(text: String, palette: TvPalette) {
         color = palette.accent,
         fontSize = spx(24),
         fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(top = dpx(8))
+        modifier = Modifier.padding(top = dpx(10))
     )
 }
 
@@ -1270,6 +1321,10 @@ private fun DesktopSettings(vm: AppViewModel, palette: TvPalette) {
     val current by vm.theme.collectAsState()
     val autoPlay by vm.autoPlayVideos.collectAsState()
     val lowMemory by vm.lowMemoryPlayback.collectAsState()
+    val fontScale by vm.fontScale.collectAsState()
+    val showArchive by vm.showArchive.collectAsState()
+    val orderedFolders by vm.orderedFolders.collectAsState()
+    val hiddenFolders by vm.hiddenFolderIds.collectAsState()
 
     SheetScreen("Настройки", palette, onBack = { vm.back() }) {
         Column(
@@ -1292,25 +1347,116 @@ private fun DesktopSettings(vm: AppViewModel, palette: TvPalette) {
                     ) { vm.setTheme(choice) }
                 }
             }
+
+            SettingsLabel("Размер шрифта", palette)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(dpx(14))) {
+                listOf(
+                    "Мелкий" to 0.9f,
+                    "Обычный" to 1f,
+                    "Крупный" to 1.15f,
+                    "Очень крупный" to 1.3f
+                ).forEach { (title, value) ->
+                    val active = abs(fontScale - value) < 0.01f
+                    FocusPanel(
+                        if (active) "✓  $title" else title,
+                        palette,
+                        Modifier.weight(1f),
+                        selected = active
+                    ) { vm.setFontScale(value) }
+                }
+            }
+            Text(
+                "Так выглядит выбранный размер текста в сообщениях и списках.",
+                color = palette.muted,
+                fontSize = spx(26)
+            )
+
+            SettingsLabel("Папки в боковой ленте", palette)
+            SettingToggle("Показывать архив", "Архив Telegram отдельной кнопкой в конце ленты", showArchive, palette) {
+                vm.setShowArchive(it)
+            }
+            if (orderedFolders.isEmpty()) {
+                Text("Пользовательских папок нет. Создать папки можно в Telegram на телефоне.", color = palette.muted, fontSize = spx(22))
+            } else {
+                orderedFolders.forEachIndexed { index, folder ->
+                    val folderId = folder.id
+                    if (folderId != null) {
+                        FolderSettingsRow(
+                            folder = folder,
+                            hidden = folderId in hiddenFolders,
+                            palette = palette,
+                            onUp = { if (index > 0) vm.moveFolder(folderId, -1) },
+                            onDown = { if (index < orderedFolders.lastIndex) vm.moveFolder(folderId, 1) },
+                            onToggle = { vm.toggleFolderHidden(folderId) }
+                        )
+                    }
+                }
+                Text(
+                    "Порядок и скрытие действуют только в этом приложении и не меняют папки в Telegram.",
+                    color = palette.muted,
+                    fontSize = spx(20)
+                )
+            }
+
             SettingsLabel("Воспроизведение", palette)
             SettingToggle("Автозапуск видео", "Открывать видео сразу с воспроизведением", autoPlay, palette) {
                 vm.setAutoPlayVideos(it)
             }
-            SettingToggle("Экономный буфер", "Меньше памяти для буферизации видео", lowMemory, palette) {
+            SettingToggle("Экономный буфер", "Меньше памяти и короче запас вперёд при стриминге", lowMemory, palette) {
                 vm.setLowMemoryPlayback(it)
             }
+
             SettingsLabel("Аккаунт и хранилище", palette)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(dpx(14))) {
                 FocusPanel("Профиль", palette, Modifier.weight(1f)) { vm.openProfile() }
                 FocusPanel("Загрузки", palette, Modifier.weight(1f)) { vm.openDownloads() }
+                FocusPanel("Сменить аккаунт", palette, Modifier.weight(1f)) { vm.leaveAccount() }
             }
             Text(
-                "TelegramTV 0.4.0 · Android TV",
+                "TelegramTV ${BuildConfig.VERSION_NAME} · Android TV",
                 color = palette.muted,
                 fontSize = spx(20),
                 modifier = Modifier.padding(top = dpx(8))
             )
         }
+    }
+}
+
+@Composable
+private fun FolderSettingsRow(
+    folder: ChatFolderItem,
+    hidden: Boolean,
+    palette: TvPalette,
+    onUp: () -> Unit,
+    onDown: () -> Unit,
+    onToggle: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(dpx(20))).background(palette.card)
+            .padding(horizontal = dpx(24), vertical = dpx(12)),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TvIconView(TvIcon.FOLDER, if (hidden) palette.muted else palette.accent, boxSize = dpx(34))
+        Text(
+            folder.title,
+            color = if (hidden) palette.muted else palette.text,
+            fontSize = spx(26),
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(horizontal = dpx(18))
+        )
+        if (hidden) {
+            Text("скрыта", color = palette.muted, fontSize = spx(21), modifier = Modifier.padding(end = dpx(16)))
+        }
+        IconCircleButton(TvIcon.CHEVRON_UP, palette, diameter = dpx(56), restColor = palette.panel, onClick = onUp)
+        Spacer(Modifier.width(dpx(10)))
+        IconCircleButton(TvIcon.CHEVRON_DOWN, palette, diameter = dpx(56), restColor = palette.panel, onClick = onDown)
+        Spacer(Modifier.width(dpx(10)))
+        IconCircleButton(
+            if (hidden) TvIcon.EYE_OFF else TvIcon.EYE, palette,
+            diameter = dpx(56), restColor = palette.panel, onClick = onToggle
+        )
     }
 }
 
