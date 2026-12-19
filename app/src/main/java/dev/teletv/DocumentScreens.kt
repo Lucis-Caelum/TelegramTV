@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,10 +24,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -211,7 +210,13 @@ fun MediaGalleryScreen(
                             )
                         } else {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("Загружаем оригинал…", color = Color.White, fontSize = spx(28))
+                                Spinner(Color.White, dpx(72))
+                                Text(
+                                    "Загружаем оригинал",
+                                    color = Color.White,
+                                    fontSize = spx(28),
+                                    modifier = Modifier.padding(top = dpx(18))
+                                )
                                 val progress = downloads[media.mediaFileId]
                                 if (progress != null && progress.totalBytes > 0L) {
                                     Text(
@@ -327,10 +332,12 @@ fun DocumentViewerScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (loadError == null) Spinner(palette.accent, dpx(72))
                         Text(
-                            loadError ?: "Загружаем файл из Telegram…",
+                            loadError ?: "Загружаем файл из Telegram",
                             color = palette.text,
-                            fontSize = spx(28)
+                            fontSize = spx(28),
+                            modifier = Modifier.padding(top = dpx(18))
                         )
                         val state = downloads[post.mediaFileId]
                         if (state != null && state.totalBytes > 0) {
@@ -495,6 +502,36 @@ private fun openWithExternalViewer(context: android.content.Context, path: Strin
         context.startActivity(intent)
     }
 
+// ---------------------------------------------------------------------------
+// Профиль
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun ProfileInfoRow(label: String, value: String, palette: TvPalette) {
+    Column(Modifier.fillMaxWidth().padding(bottom = dpx(18))) {
+        Text(label, color = palette.muted, fontSize = spx(21))
+        Text(
+            value.ifBlank { "не указано" },
+            color = if (value.isBlank()) palette.muted else palette.text,
+            fontSize = spx(28),
+            lineHeight = spx(38),
+            modifier = Modifier.padding(top = dpx(2))
+        )
+    }
+}
+
+@Composable
+private fun ProfileBadge(text: String, palette: TvPalette) {
+    Text(
+        text,
+        color = palette.accent,
+        fontSize = spx(21),
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.clip(RoundedCornerShape(50)).background(palette.selected)
+            .padding(horizontal = dpx(18), vertical = dpx(6))
+    )
+}
+
 @Composable
 fun ProfileScreen(
     vm: AppViewModel,
@@ -502,51 +539,84 @@ fun ProfileScreen(
     onBack: () -> Unit
 ) {
     val account by vm.account.collectAsState()
+    val profile by vm.profile.collectAsState()
+    val loading by vm.loadingProfile.collectAsState()
     val paths by vm.td.filePaths.collectAsState()
-    var confirmLogout by remember { mutableStateOf(false) }
-    val cancelFocus = remember { FocusRequester() }
 
     LaunchedEffect(account.avatarFileId) { vm.td.requestPreview(account.avatarFileId) }
-    LaunchedEffect(confirmLogout) {
-        if (confirmLogout) {
-            delay(80)
-            runCatching { cancelFocus.requestFocus() }
-        }
-    }
+    LaunchedEffect(profile.avatarFileId) { vm.td.requestPreview(profile.avatarFileId) }
+
+    val displayName = profile.name.ifBlank { account.name }
+    val avatarId = if (profile.avatarFileId > 0 && paths[profile.avatarFileId] != null) profile.avatarFileId
+    else account.avatarFileId
+    val usernames = profile.usernames.ifEmpty { listOfNotNull(account.username.takeIf { it.isNotBlank() }) }
 
     SheetScreen("Профиль", palette, onBack = onBack) {
-        Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(dpx(18))
+        Row(
+            Modifier.weight(1f).fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(dpx(36))
         ) {
-            TvAvatar(account.avatarFileId, account.name, paths, dpx(160))
-            Text(account.name, color = palette.text, fontSize = spx(40), fontWeight = FontWeight.Bold)
-            Text(
-                account.username.takeIf { it.isNotBlank() }?.let { "@$it" } ?: "Личный профиль",
-                color = palette.muted,
-                fontSize = spx(26)
-            )
-            Spacer(Modifier.height(dpx(8)))
-            FocusPanel("Загрузки и файлы", palette, Modifier.width(dpx(560))) { vm.openDownloads() }
-            if (!confirmLogout) {
-                FocusPanel("Выйти из аккаунта", palette, Modifier.width(dpx(560))) { confirmLogout = true }
-            } else {
+            Column(
+                Modifier.width(dpx(360)).fillMaxHeight(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                TvAvatar(avatarId, displayName, paths, dpx(260))
                 Text(
-                    "Завершить сеанс TelegramTV на этом устройстве?",
+                    displayName,
                     color = palette.text,
-                    fontSize = spx(27),
-                    textAlign = TextAlign.Center
+                    fontSize = spx(38),
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = dpx(20))
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(dpx(18))) {
-                    FocusPanel(
-                        "Отмена", palette, Modifier.width(dpx(270)),
-                        focusRequester = cancelFocus
-                    ) { confirmLogout = false }
-                    PrimaryButton("Выйти", palette, Modifier.width(dpx(270))) { vm.logout() }
+                usernames.firstOrNull()?.let {
+                    Text("@$it", color = palette.muted, fontSize = spx(26), modifier = Modifier.padding(top = dpx(4)))
+                }
+                Spacer(Modifier.height(dpx(14)))
+                Row(horizontalArrangement = Arrangement.spacedBy(dpx(10))) {
+                    if (profile.isPremium) ProfileBadge("★ Premium", palette)
+                    if (profile.isVerified) ProfileBadge("✓ Подтверждён", palette)
+                }
+                if (loading) {
+                    Spacer(Modifier.height(dpx(18)))
+                    LoadingDots(palette.accent)
                 }
             }
+
+            DpadScrollArea(palette, Modifier.weight(1f).fillMaxHeight()) {
+                ProfileInfoRow("Имя", displayName, palette)
+                ProfileInfoRow(
+                    if (usernames.size > 1) "Имена пользователя" else "Имя пользователя",
+                    usernames.joinToString("   ") { "@$it" },
+                    palette
+                )
+                ProfileInfoRow(
+                    "Телефон",
+                    profile.phone.takeIf { it.isNotBlank() }?.let { if (it.startsWith("+")) it else "+$it" }.orEmpty(),
+                    palette
+                )
+                ProfileInfoRow("О себе", profile.bio, palette)
+                ProfileInfoRow("День рождения", profile.birthdate, palette)
+                ProfileInfoRow("Telegram Premium", if (profile.isPremium) "Подключён" else "Не подключён", palette)
+                ProfileInfoRow("Язык интерфейса Telegram", profile.languageCode.uppercase(Locale.ROOT), palette)
+                ProfileInfoRow("Идентификатор", if (profile.id > 0L) profile.id.toString() else "", palette)
+            }
         }
+        Spacer(Modifier.height(dpx(18)))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(dpx(16))) {
+            FocusPanel("Загрузки и файлы", palette, Modifier.weight(1f)) { vm.openDownloads() }
+            FocusPanel("Сменить аккаунт", palette, Modifier.weight(1f)) { vm.leaveAccount() }
+        }
+        Text(
+            "Выход не удаляет аккаунт: сессия останется на устройстве, а войти снова можно одним нажатием. " +
+                "Удалить аккаунт с устройства можно на экране выбора аккаунта.",
+            color = palette.muted,
+            fontSize = spx(20),
+            lineHeight = spx(28),
+            modifier = Modifier.padding(top = dpx(12))
+        )
     }
 }
 
@@ -582,11 +652,10 @@ fun DownloadsScreen(
         }
         Spacer(Modifier.height(dpx(16)))
         if (sorted.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(
-                    "Активных потоков и сохранённых файлов пока нет.",
-                    color = palette.muted,
-                    fontSize = spx(26)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                EmptyState(
+                    "📦", "Здесь пока ничего нет",
+                    "Активные потоки и сохранённые файлы появятся в этом списке", palette
                 )
             }
         } else {
@@ -632,7 +701,7 @@ private fun DownloadRow(file: DownloadedFileItem, palette: TvPalette, onAction: 
                 )
                 Text(
                     when {
-                        file.isStreaming -> "Потоковое воспроизведение · ${tvSize(file.downloadedBytes)} буфера · $speed"
+                        file.isStreaming -> "Потоковое воспроизведение · ${tvSize(file.downloadedBytes)} прочитано · $speed"
                         file.isComplete -> "Сохранён · ${tvSize(file.totalBytes)}"
                         file.isDownloading -> "Загрузка · $percent% · $speed"
                         else -> "Ожидает загрузки"
